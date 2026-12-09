@@ -19,22 +19,23 @@ export function setSessionCookie(res, token) {
 }
 
 export function clearSessionCookie(res) {
-  res.clearCookie(COOKIE, { path: '/' });
+  res.clearCookie(COOKIE, { path: '/', httpOnly: true, sameSite: 'lax', secure: config.cookieSecure });
 }
 
-export function userFromToken(token) {
+export async function userFromToken(token) {
   if (!token) return null;
+  let payload;
   try {
-    const { uid } = jwt.verify(token, config.jwtSecret);
-    const user = getUser(uid);
-    return user && user.active ? user : null;
+    payload = jwt.verify(token, config.jwtSecret);
   } catch {
     return null;
   }
+  const user = await getUser(payload.uid);
+  return user && user.active ? user : null;
 }
 
-export function requireAuth(req, res, next) {
-  const user = userFromToken(req.cookies?.[COOKIE]);
+export async function requireAuth(req, res, next) {
+  const user = await userFromToken(req.cookies?.[COOKIE]);
   if (!user) return res.status(401).json({ error: 'Sessão expirada. Entre novamente.' });
   req.user = user;
   next();

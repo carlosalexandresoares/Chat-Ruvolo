@@ -1,7 +1,6 @@
 import { Server } from 'socket.io';
 import { COOKIE, parseCookies, userFromToken } from './auth.js';
 import * as chat from './chat.js';
-import { nowIso } from './db.js';
 
 let io = null;
 const onlineCount = new Map(); // userId -> número de conexões abertas
@@ -13,19 +12,19 @@ export const emitToUsers = (uids, event, data) => {
 };
 export const broadcast = (event, data) => io?.emit(event, data);
 
-export function broadcastPresence(uid) {
-  const u = chat.getUser(uid);
-  if (u) broadcast('presence', { userId: uid, online: isOnline(uid), status: u.status, lastSeen: u.last_seen });
+export async function broadcastPresence(uid) {
+  const u = await chat.getUser(uid);
+  if (u) broadcast('presence', { userId: uid, online: isOnline(uid), status: u.status.toLowerCase(), lastSeen: u.lastSeen?.toISOString() ?? null });
 }
 
-function emitReceipt(change) {
-  if (change) emitToUsers(chat.memberIds(change.conversationId), 'receipt', change);
+async function emitReceipt(change) {
+  if (change) emitToUsers(await chat.memberIds(change.conversationId), 'receipt', change);
 }
 
-/** Envolve handlers de eventos para que um erro não derrube a conexão. */
-const safe = (fn) => (...args) => {
+/** Envolve handlers assíncronos para que um erro não derrube a conexão. */
+const safe = (fn) => async (...args) => {
   try {
-    fn(...args);
+    await fn(...args);
   } catch (err) {
     console.error('[socket]', err);
   }
@@ -34,51 +33,59 @@ const safe = (fn) => (...args) => {
 export function initRealtime(server) {
   io = new Server(server, { maxHttpBufferSize: 1e5, pingInterval: 20000, pingTimeout: 20000 });
 
-  io.use((socket, next) => {
-    const token = parseCookies(socket.handshake.headers.cookie)[COOKIE];
-    const user = userFromToken(token);
-    if (!user) return next(new Error('unauthorized'));
-    socket.data.userId = user.id;
-    next();
+  io.use(async (socket, next) => {
+    try {
+      const user = await userFromToken(parseCookies(socket.handshake.headers.cookie)[COOKIE]);
+      if (!user) return next(new Error('unauthorized'));
+      socket.data.userId = user.id;
+      next();
+    } catch (err) {
+      console.error('[socket auth]', err);
+      next(new Error('unavailable'));
+    }
   });
 
-  io.on('connection', (socket) => {
+  io.on('connection', async (socket) => {
     const uid = socket.data.userId;
     socket.join(`user:${uid}`);
 
     const count = (onlineCount.get(uid) || 0) + 1;
     onlineCount.set(uid, count);
-    if (count === 1) broadcastPresence(uid);
 
-    for (const change of chat.markAllDelivered(uid)) emitReceipt(change);
-
-    socket.on('typing', safe((payload) => {
+    socket.on('typing', safe(async (payload) => {
       const cid = Number(payload?.conversationId);
-      if (!chat.getMembership(cid, uid)) return;
-      const others = chat.memberIds(cid).filter((id) => id !== uid);
+      if (!(await chat.getMembership(cid, uid))) return;
+      const others = (await chat.memberIds(cid)).filter((id) => id !== uid);
       emitToUsers(others, 'typing', { conversationId: cid, userId: uid, isTyping: Boolean(payload?.isTyping) });
     }));
 
-    socket.on('delivered', safe((payload) => {
-      emitReceipt(chat.markDelivered(Number(payload?.conversationId), uid, Number(payload?.messageId)));
+    socket.on('delivered', safe(async (payload) => {
+      await emitReceipt(await chat.markDelivered(Number(payload?.conversationId), uid, Number(payload?.messageId)));
     }));
 
-    socket.on('read', safe((payload) => {
+    socket.on('read', safe(async (payload) => {
       const cid = Number(payload?.conversationId);
-      const change = chat.markRead(cid, uid, Number(payload?.messageId));
+      const change = await chat.markRead(cid, uid, Number(payload?.messageId));
       if (!change) return;
-      emitReceipt(change);
-      emitToUser(uid, 'conversation:upsert', chat.getSummary(cid, uid)); // sincroniza o contador em outros dispositivos
+      await emitReceipt(change);
+      emitToUser(uid, 'conversation:upsert', await chat.getSummary(cid, uid)); // sincroniza outros dispositivos
     }));
 
-    socket.on('disconnect', safe(() => {
+    socket.on('disconnect', safe(async () => {
       const left = (onlineCount.get(uid) || 1) - 1;
       if (left > 0) return onlineCount.set(uid, left);
       onlineCount.delete(uid);
-      chat.updateUser(uid, { last_seen: nowIso() });
-      broadcastPresence(uid);
+      await chat.updateUser(uid, { lastSeen: new Date() });
+      await broadcastPresence(uid);
     }));
+
+    await safe(async () => {
+      if (count === 1) await broadcastPresence(uid);
+      for (const change of await chat.markAllDelivered(uid)) await emitReceipt(change);
+    })();
   });
 
   return io;
 }
+
+export const closeRealtime = () => new Promise((resolve) => (io ? io.close(() => resolve()) : resolve()));

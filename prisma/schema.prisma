@@ -1,0 +1,138 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MEMBER
+}
+
+enum UserStatus {
+  AVAILABLE
+  BUSY
+  AWAY
+}
+
+enum ConversationType {
+  DIRECT
+  GROUP
+}
+
+enum MemberRole {
+  ADMIN
+  MEMBER
+}
+
+enum MessageType {
+  TEXT
+  FILE
+  SYSTEM
+  CALL
+}
+
+enum StorageDriver {
+  DATABASE
+  CLOUDINARY
+}
+
+model User {
+  id                   Int                  @id @default(autoincrement())
+  name                 String               @db.VarChar(80)
+  email                String               @unique @db.VarChar(120)
+  passwordHash         String
+  role                 UserRole             @default(MEMBER)
+  department           String               @default("") @db.VarChar(60)
+  status               UserStatus           @default(AVAILABLE)
+  color                String               @db.VarChar(9)
+  active               Boolean              @default(true)
+  lastSeen             DateTime?
+  createdAt            DateTime             @default(now())
+  memberships          ConversationMember[]
+  messages             Message[]
+  attachments          Attachment[]
+  createdConversations Conversation[]
+
+  @@index([active, name])
+  @@map("users")
+}
+
+model Conversation {
+  id          Int                  @id @default(autoincrement())
+  type        ConversationType
+  name        String?              @db.VarChar(80)
+  description String               @default("") @db.VarChar(300)
+  color       String?              @db.VarChar(9)
+  directKey   String?              @unique @db.VarChar(40)
+  createdById Int?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @default(now())
+  createdBy   User?                @relation(fields: [createdById], references: [id], onDelete: SetNull)
+  members     ConversationMember[]
+  messages    Message[]
+
+  @@index([updatedAt])
+  @@map("conversations")
+}
+
+model ConversationMember {
+  conversationId  Int
+  userId          Int
+  role            MemberRole   @default(MEMBER)
+  lastReadId      Int          @default(0)
+  lastDeliveredId Int          @default(0)
+  muted           Boolean      @default(false)
+  joinedAt        DateTime     @default(now())
+  conversation    Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user            User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
+  @@map("conversation_members")
+}
+
+model Message {
+  id             Int          @id @default(autoincrement())
+  conversationId Int
+  senderId       Int?
+  type           MessageType  @default(TEXT)
+  body           String       @default("")
+  attachmentId   Int?
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         User?        @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  attachment     Attachment?  @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+
+  @@index([conversationId, id])
+  @@index([attachmentId])
+  @@map("messages")
+}
+
+model Attachment {
+  id           Int             @id @default(autoincrement())
+  storage      StorageDriver
+  storageKey   String?         @unique @db.VarChar(300)
+  name         String          @db.VarChar(200)
+  mimeType     String          @db.VarChar(120)
+  size         Int
+  uploadedById Int?
+  createdAt    DateTime        @default(now())
+  uploadedBy   User?           @relation(fields: [uploadedById], references: [id], onDelete: SetNull)
+  blob         AttachmentBlob?
+  messages     Message[]
+
+  @@map("attachments")
+}
+
+/// Conteúdo do arquivo quando o armazenamento em nuvem não está configurado.
+model AttachmentBlob {
+  attachmentId Int        @id
+  data         Bytes
+  attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+
+  @@map("attachment_blobs")
+}

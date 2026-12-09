@@ -1,25 +1,38 @@
 {
   "name": "ruvolo-conexao-interna",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Chat corporativo interno da Ruvolo (mensagens em tempo real, grupos e arquivos)",
   "private": true,
   "type": "module",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
-    "dev": "node --watch server/index.js"
+    "start:prod": "prisma migrate deploy && node server/index.js",
+    "dev": "node --watch server/index.js",
+    "db:migrate": "prisma migrate deploy",
+    "db:new-migration": "prisma migrate dev",
+    "db:studio": "prisma studio",
+    "postinstall": "prisma generate",
+    "test": "node --test"
   },
   "engines": {
-    "node": ">=22.13"
+    "node": ">=22"
   },
   "dependencies": {
+    "@prisma/client": "^6.19.3",
     "bcryptjs": "^2.4.3",
+    "cloudinary": "^2.11.0",
     "cookie-parser": "^1.4.7",
-    "dotenv": "^16.4.7",
-    "express": "^4.21.2",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
     "helmet": "^8.0.0",
-    "jsonwebtoken": "^9.0.2",
-    "multer": "^2.0.2",
-    "socket.io": "^4.8.1"
+    "jsonwebtoken": "^9.0.3",
+    "multer": "^2.2.0",
+    "prisma": "^6.19.3",
+    "sharp": "^0.35.5",
+    "socket.io": "^4.8.3"
+  },
+  "devDependencies": {
+    "socket.io-client": "^4.8.3"
   }
 }

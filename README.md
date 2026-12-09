@@ -20,64 +20,88 @@ Chat corporativo interno (no estilo WhatsApp) para os colaboradores da Ruvolo tr
 
 ## Tecnologias
 
-| Camada    | Tecnologia                                                      |
-|-----------|-----------------------------------------------------------------|
-| Servidor  | Node.js (≥ 22.13), Express, Socket.IO                           |
-| Banco     | SQLite nativo do Node (`node:sqlite`), sem instalação extra     |
-| Interface | HTML, CSS e JavaScript puros (sem etapa de build)               |
+| Camada      | Tecnologia (mesma base do chat-amino-2)                               |
+|-------------|------------------------------------------------------------------------|
+| Servidor    | Node.js 22+, Express 5, Socket.IO                                      |
+| Banco       | PostgreSQL + Prisma (migrações versionadas em `prisma/migrations`)     |
+| Arquivos    | Cloudinary (autenticado) ou, sem ele, dentro do próprio PostgreSQL     |
+| Imagens     | `sharp`: fotos convertidas para WebP e reduzidas para até 2048 px      |
+| Interface   | HTML, CSS e JavaScript puros (sem etapa de build)                      |
+| Hospedagem  | Render (Blueprint em `render.yaml`), com `/healthz` e `/readyz`        |
+| Testes      | `node --test` (unitários + integração opcional)                        |
 
-## Como executar
+## Publicar no Render
+
+O arquivo `render.yaml` cria tudo de uma vez: o banco **ruvolo-chat-db** (PostgreSQL) e o serviço web **ruvolo-chat**.
+
+1. Envie este repositório para o GitHub.
+2. No [Render](https://dashboard.render.com), clique em **New > Blueprint** e selecione o repositório.
+3. Preencha as variáveis pedidas:
+   - `ADMIN_EMAIL` e `ADMIN_PASSWORD`: a primeira conta, com permissão de administrador.
+   - `ALLOWED_EMAIL_DOMAIN` (opcional): ex. `ruvolo.com.br`, para que só e-mails da empresa possam se cadastrar.
+   - `CLOUDINARY_*` (opcional): sem ele, os arquivos ficam no PostgreSQL.
+4. Clique em **Apply**. A cada deploy, o servidor aplica as migrações (`prisma migrate deploy`) antes de iniciar.
+
+O `JWT_SECRET` é gerado automaticamente. HTTPS, cookies seguros e proxy reverso já vêm configurados em produção.
+
+> **Plano gratuito do Render:** o serviço "dorme" após 15 minutos sem acesso, e a primeira visita leva cerca de 1 minuto para acordar. O banco gratuito **expira após 30 dias**. Para uso real pela empresa, mude o serviço e o banco para um plano pago (Starter) no painel.
+
+## Desenvolvimento local
+
+1. Copie `.env.example` para `.env` e defina `DATABASE_URL`. Pode ser um PostgreSQL local ou a **External Database URL** do banco do Render (Dashboard > ruvolo-chat-db > Connect).
+2. Rode:
 
 ```bash
 npm install
+npm run db:migrate   # cria/atualiza as tabelas
 npm start
 ```
 
-Acesse **http://localhost:3000**. Outros computadores da rede usam o endereço exibido no terminal (ex.: `http://192.168.0.10:3000`).
+Acesse **http://localhost:3000**.
 
 ### Dados de demonstração
 
-Na primeira execução, o sistema cria colaboradores e conversas de exemplo (como no protótipo do Figma). Todos usam a senha **`ruvolo123`**:
+Fora de produção, e com o banco vazio, o sistema cria colaboradores e conversas de exemplo (como no protótipo do Figma). Todos usam a senha **`ruvolo123`**:
 
-| Usuário        | E-mail               |
-|----------------|----------------------|
-| Alex Santos    | alex@ruvolo.com      |
-| Marina Costa   | marina@ruvolo.com    |
-| Felipe Mendes  | felipe@ruvolo.com    |
-| Carlos Oliveira| carlos@ruvolo.com    |
+| Usuário         | E-mail             |
+|-----------------|--------------------|
+| Alex Santos     | alex@ruvolo.com    |
+| Marina Costa    | marina@ruvolo.com  |
+| Felipe Mendes   | felipe@ruvolo.com  |
+| Carlos Oliveira | carlos@ruvolo.com  |
 
 > Para testar o tempo real, abra uma janela normal com o Alex e uma janela anônima com a Marina.
 
-## Colocando em produção
+### Alterando o banco
 
-1. Copie `.env.example` para `.env` e ajuste:
-   - `SEED_DEMO=false` para começar sem dados de exemplo (é criada apenas a conta `ADMIN_EMAIL` / `ADMIN_PASSWORD`).
-   - `ALLOWED_EMAIL_DOMAIN=ruvolo.com.br` para aceitar apenas e-mails da empresa.
-   - `JWT_SECRET` com um valor longo e aleatório.
-   - `VIDEO_CALL_BASE_URL` com a URL do servidor de reuniões, se houver.
-2. Para recomeçar do zero, apague a pasta `data/`. Ela guarda o banco e os arquivos enviados.
-3. **Backup:** basta copiar a pasta `data/`.
-4. **HTTPS (recomendado):** coloque o sistema atrás de um proxy reverso (nginx, IIS, Caddy) com certificado e defina `COOKIE_SECURE=true` e `TRUST_PROXY=true`. As notificações da área de trabalho só funcionam em HTTPS ou em `localhost`.
-5. Para manter o serviço sempre ativo no Windows, use um gerenciador como [PM2](https://pm2.keymetrics.io/) ou NSSM.
+Edite `prisma/schema.prisma` e gere uma migração nova com `npm run db:new-migration` (use um banco de desenvolvimento, nunca o de produção). O Render aplica a migração no próximo deploy.
+
+### Testes
+
+```bash
+npm test                                            # testes unitários
+RUVOLO_TEST_URL=http://localhost:3999 npm test      # + integração (servidor com banco de TESTE)
+```
+
+Os testes de integração criam grupos, mensagens e contas: rode-os somente contra um banco de teste recém-criado com `SEED_DEMO=true`.
 
 ## Estrutura
 
 ```
+prisma/
+  schema.prisma   modelos do banco (usuários, conversas, membros, mensagens, anexos)
+  migrations/     histórico de migrações SQL
 server/
-  index.js      inicialização do servidor HTTP + segurança
-  config.js     variáveis de ambiente
-  db.js         esquema do banco SQLite
-  chat.js       regras de negócio (usuários, conversas, mensagens, leitura)
-  routes.js     API REST
-  realtime.js   eventos em tempo real (mensagens, digitando, presença, leitura)
-  auth.js       sessão e autenticação
-  seed.js       dados de demonstração
-public/
-  index.html    estrutura da interface
-  css/styles.css
-  js/app.js     lógica da interface
-  js/api.js     comunicação com a API
-  js/utils.js   formatação de datas, textos etc.
-  js/icons.js   ícones
-  img/          logotipo e imagem da empresa (substitua img/company.svg por uma foto real)
+  index.js        servidor HTTP, segurança, health checks e encerramento gracioso
+  config.js       variáveis de ambiente
+  db.js           cliente Prisma
+  chat.js         regras de negócio (usuários, conversas, mensagens, leitura)
+  storage.js      armazenamento de arquivos (Cloudinary ou PostgreSQL) + compressão com sharp
+  routes.js       API REST
+  realtime.js     eventos em tempo real (mensagens, digitando, presença, leitura)
+  auth.js         sessão e autenticação
+  seed.js         dados iniciais
+public/           interface (HTML, CSS, JS e imagens)
+test/             testes automatizados
+render.yaml       infraestrutura no Render
 ```
