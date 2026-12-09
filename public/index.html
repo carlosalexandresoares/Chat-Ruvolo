@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
+  <title>Ruvolo • Conexão Interna</title>
+  <link rel="icon" type="image/svg+xml" href="/img/icon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap">
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <!-- Carregamento inicial -->
+  <div id="splash" class="splash">
+    <div class="logo logo-lg"><span>R</span></div>
+  </div>
+
+  <!-- Login / Cadastro -->
+  <section id="auth" class="auth hidden">
+    <div class="auth-card">
+      <div class="brand">
+        <div class="logo"><span>R</span></div>
+        <div class="brand-text">
+          <strong>RUVOLO</strong>
+          <small>CONEXÃO INTERNA</small>
+        </div>
+      </div>
+
+      <form id="login-form" class="auth-form" novalidate>
+        <h1>Bem-vindo de volta</h1>
+        <p class="muted">Entre com seu e-mail corporativo para acessar as conversas da equipe.</p>
+        <label>E-mail
+          <input name="email" type="email" autocomplete="username" placeholder="nome@ruvolo.com" required>
+        </label>
+        <label>Senha
+          <input name="password" type="password" autocomplete="current-password" placeholder="Sua senha" required>
+        </label>
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Entrar</button>
+        <p class="auth-switch" data-register-only>Ainda não tem acesso? <a href="#" data-auth="register">Criar conta</a></p>
+      </form>
+
+      <form id="register-form" class="auth-form hidden" novalidate>
+        <h1>Criar conta</h1>
+        <p class="muted" id="register-hint">Preencha seus dados para entrar no chat interno.</p>
+        <label>Nome completo
+          <input name="name" autocomplete="name" placeholder="Ex.: Ana Pereira" maxlength="80" required>
+        </label>
+        <label>E-mail corporativo
+          <input name="email" type="email" autocomplete="email" placeholder="nome@ruvolo.com" required>
+        </label>
+        <label>Setor
+          <input name="department" placeholder="Ex.: Comercial, Produção…" maxlength="60">
+        </label>
+        <label>Senha
+          <input name="password" type="password" autocomplete="new-password" placeholder="Mínimo de 6 caracteres" required>
+        </label>
+        <p class="form-error" role="alert"></p>
+        <button class="btn primary block" type="submit">Criar conta</button>
+        <p class="auth-switch">Já tem conta? <a href="#" data-auth="login">Entrar</a></p>
+      </form>
+    </div>
+    <p class="auth-foot">Ruvolo Glass Company • Informação que aproxima</p>
+  </section>
+
+  <!-- Aplicação -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar">
+      <header class="brand-bar">
+        <div class="brand">
+          <div class="logo"><span>R</span></div>
+          <div class="brand-text">
+            <strong>RUVOLO</strong>
+            <small>CONEXÃO INTERNA</small>
+          </div>
+        </div>
+        <button class="icon-btn bell" id="bell-btn" title="Notificações" aria-label="Notificações">
+          <span data-icon="bell"></span><i class="bell-dot hidden"></i>
+        </button>
+      </header>
+
+      <section class="profile">
+        <div id="me-avatar"></div>
+        <div class="profile-info">
+          <strong id="me-name"></strong>
+          <span id="me-status" class="status-line"></span>
+        </div>
+        <button class="icon-btn" id="profile-menu-btn" title="Opções" aria-label="Opções do perfil"><span data-icon="more"></span></button>
+      </section>
+
+      <div class="search">
+        <span data-icon="search"></span>
+        <input id="conv-search" type="search" placeholder="Buscar conversas" autocomplete="off" aria-label="Buscar conversas">
+      </div>
+
+      <nav class="filters" role="tablist">
+        <button class="chip active" data-filter="all">Todas</button>
+        <button class="chip" data-filter="unread">Não lidas</button>
+        <button class="chip" data-filter="groups">Grupos</button>
+      </nav>
+
+      <div class="list-head">
+        <span>CONVERSAS</span>
+        <button class="link-btn" id="new-chat-btn"><span data-icon="plus"></span>Nova</button>
+      </div>
+
+      <ul id="conv-list" class="conv-list"></ul>
+
+      <footer class="company-card">
+        <img src="/img/company.svg" alt="">
+        <div>
+          <strong>Ruvolo Glass Company</strong>
+          <small>Informação que aproxima</small>
+        </div>
+      </footer>
+    </aside>
+
+    <main class="chat" id="chat">
+      <div class="chat-empty" id="chat-empty">
+        <div class="logo logo-lg"><span>R</span></div>
+        <h2>Ruvolo • Conexão Interna</h2>
+        <p>Selecione uma conversa ou inicie uma nova para trocar informações com a equipe.</p>
+        <button class="btn primary" id="empty-new-btn"><span data-icon="plus"></span>Nova conversa</button>
+        <span class="secure-note"><span data-icon="lock"></span>Conversas protegidas no ambiente interno da Ruvolo</span>
+      </div>
+
+      <div class="chat-active hidden" id="chat-active">
+        <header class="chat-header">
+          <button class="icon-btn back-btn" id="back-btn" aria-label="Voltar"><span data-icon="back"></span></button>
+          <button class="chat-title" id="chat-title" title="Ver dados">
+            <div id="chat-avatar"></div>
+            <div class="chat-title-text">
+              <strong id="chat-name"></strong>
+              <span id="chat-sub"></span>
+            </div>
+          </button>
+          <div class="chat-actions">
+            <button class="icon-btn" id="msg-search-btn" title="Buscar na conversa" aria-label="Buscar na conversa"><span data-icon="search"></span></button>
+            <button class="icon-btn" id="video-btn" title="Chamada de vídeo" aria-label="Chamada de vídeo"><span data-icon="video"></span></button>
+            <button class="icon-btn" id="chat-menu-btn" title="Mais opções" aria-label="Mais opções"><span data-icon="more"></span></button>
+          </div>
+        </header>
+
+        <div class="msg-search hidden" id="msg-search">
+          <span data-icon="search"></span>
+          <input id="msg-search-input" type="search" placeholder="Buscar mensagens nesta conversa" autocomplete="off">
+          <button class="icon-btn" id="msg-search-close" aria-label="Fechar busca"><span data-icon="x"></span></button>
+        </div>
+
+        <div class="messages" id="messages" aria-live="polite"></div>
+
+        <div class="drop-overlay hidden" id="drop-overlay">
+          <div><span data-icon="clip"></span>Solte os arquivos para enviar</div>
+        </div>
+
+        <footer class="composer">
+          <div class="emoji-panel hidden" id="emoji-panel"></div>
+          <button class="icon-btn" id="emoji-btn" title="Emojis" aria-label="Emojis"><span data-icon="smile"></span></button>
+          <button class="icon-btn" id="attach-btn" title="Anexar arquivo" aria-label="Anexar arquivo"><span data-icon="clip"></span></button>
+          <input type="file" id="file-input" multiple hidden>
+          <textarea id="composer-input" rows="1" placeholder="Digite uma mensagem" maxlength="4000" aria-label="Mensagem"></textarea>
+          <button class="send-btn" id="send-btn" title="Enviar (Enter)" aria-label="Enviar"><span data-icon="send"></span></button>
+        </footer>
+      </div>
+
+      <aside class="info-panel hidden" id="info-panel"></aside>
+    </main>
+  </div>
+
+  <div class="offline-bar hidden" id="offline-bar">Reconectando ao servidor…</div>
+  <button class="help-fab hidden" id="help-btn" title="Ajuda" aria-label="Ajuda">?</button>
+  <div id="toasts" class="toasts"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
