@@ -1,0 +1,36 @@
+﻿{
+  "permissions": {
+    "allow": [
+      "Bash(npm *)",
+      "Bash(npx *)",
+      "Bash(node *)",
+      "Bash(npx prisma generate *)",
+      "Bash(npx prisma migrate *)",
+      "Bash(npx prisma studio *)",
+      "Bash(npx prisma db *)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git pull *)",
+      "Bash(git branch *)",
+      "Bash(git checkout *)",
+      "Bash(gh *)",
+      "Bash(render *)"
+    ],
+    "deny": [
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(npx prisma migrate reset *)",
+      "Bash(prisma migrate reset *)",
+      "Bash(Remove-Item -Recurse *)",
+      "Bash(Remove-Item -r *)",
+      "Bash(rmdir /s *)",
+      "Bash(rd /s *)",
+      "Bash(del /s *)",
+      "Bash(rm -rf *)"
+    ]
+  }
+}
