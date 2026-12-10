@@ -610,6 +610,61 @@ function updateBadges() {
   const total = [...state.convs.values()].reduce((sum, c) => sum + (c.muted ? 0 : c.unread || 0), 0);
   document.title = total ? `(${total}) Ruvolo • Conexão Interna` : 'Ruvolo • Conexão Interna';
   $('.bell-dot').classList.toggle('hidden', total === 0);
+  setFaviconBadge(total);
+}
+
+/* Ícone da aba com a bolinha vermelha de não lidas (como no WhatsApp Web) */
+const FAVICON_URL = '/img/icon.svg';
+let faviconBase = null;
+let faviconShown = -1;
+function setFaviconBadge(count) {
+  if (count === faviconShown) return;
+  faviconShown = count;
+  // Ícone do app instalado (PWA) também mostra o número, onde o sistema suportar
+  if ('setAppBadge' in navigator) (count ? navigator.setAppBadge(count) : navigator.clearAppBadge()).catch(() => {});
+
+  let link = document.querySelector('link[rel="icon"]');
+  if (!link) {
+    link = Object.assign(document.createElement('link'), { rel: 'icon' });
+    document.head.append(link);
+  }
+  if (!count) {
+    link.type = 'image/svg+xml';
+    link.href = FAVICON_URL;
+    return;
+  }
+  const draw = () => {
+    if (faviconShown !== count) return; // chegou outra atualização enquanto carregava
+    const size = 64;
+    const canvas = Object.assign(document.createElement('canvas'), { width: size, height: size });
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(faviconBase, 0, 0, size, size);
+    const text = count > 99 ? '99+' : String(count);
+    ctx.font = `bold ${text.length > 2 ? 26 : 34}px Arial, sans-serif`;
+    const h = 40;
+    const w = Math.max(h, ctx.measureText(text).width + 16);
+    const x = size - w;
+    const y = 0;
+    ctx.fillStyle = '#e5383b';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, h / 2);
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + w / 2, y + h / 2 + 2);
+    link.type = 'image/png';
+    link.href = canvas.toDataURL('image/png');
+  };
+  if (faviconBase?.complete && faviconBase.naturalWidth) return draw();
+  if (!faviconBase) {
+    faviconBase = new Image();
+    faviconBase.src = FAVICON_URL;
+  }
+  faviconBase.addEventListener('load', draw, { once: true });
 }
 
 /* ==========================================================================
