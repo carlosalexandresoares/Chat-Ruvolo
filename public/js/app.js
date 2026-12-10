@@ -1148,7 +1148,7 @@ function bindSwipeToReply(box) {
  * ======================================================================== */
 const findMessage = (id) => (state.messages.get(state.activeId) || []).find((x) => x.id === id);
 
-function openMessageMenu(el, point = null) {
+function openMessageMenu(el, point = null, { reactOnly = false } = {}) {
   const m = findMessage(Number(el.dataset.id));
   if (!m || typeof m.id !== 'number' || m.deleted || m.type === 'system') return;
   const mine = m.senderId === state.me.id;
@@ -1165,7 +1165,8 @@ function openMessageMenu(el, point = null) {
     header.classList.add('all');
     header.innerHTML = MORE_REACTIONS.map((e) => `<button type="button" data-pick="${e}" class="${e === myReaction ? 'on' : ''}">${e}</button>`).join('');
   };
-  renderQuick();
+  if (reactOnly) renderAll();
+  else renderQuick();
   header.addEventListener('click', (e) => {
     if (e.target.closest('[data-more]')) return renderAll();
     const pick = e.target.closest('[data-pick]');
@@ -1175,7 +1176,7 @@ function openMessageMenu(el, point = null) {
   });
 
   const a = m.attachment;
-  const items = [
+  const items = reactOnly ? [] : [
     { text: 'Responder', icon: 'reply', action: () => startReply(m.id) },
     ...(m.body && m.type !== 'call' ? [{ text: 'Copiar', icon: 'copy', action: () => copyText(m.body) }] : []),
     { text: 'Reagir', icon: 'smilePlus', action: () => openMessageMenuAll(el, point) },
@@ -1189,13 +1190,13 @@ function openMessageMenu(el, point = null) {
   ];
   const anchor = el.querySelector('.bubble');
   const r = anchor.getBoundingClientRect();
-  openMenu(anchor, items, { header, className: 'msg-menu', point: point || { x: m.senderId === state.me.id ? r.right - 240 : r.left, y: r.top + 22 } });
+  openMenu(anchor, items, { header, className: `msg-menu${reactOnly ? ' react-only' : ''}`, point: point || { x: m.senderId === state.me.id ? r.right - 240 : r.left, y: r.top + 22 } });
 }
 
-/** "Reagir" no menu: abre direto a lista completa de emojis. */
+/** "Reagir" no menu: abre só o painel com todos os emojis. Espera o clique
+ * atual terminar, senão o próprio clique fecharia o painel recém-aberto. */
 function openMessageMenuAll(el, point) {
-  openMessageMenu(el, point);
-  openMenuEl?.querySelector('[data-more]')?.click();
+  setTimeout(() => openMessageMenu(el, point, { reactOnly: true }), 0);
 }
 
 async function react(m, emoji) {
