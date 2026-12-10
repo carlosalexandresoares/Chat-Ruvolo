@@ -31,8 +31,6 @@ services:
         generateValue: true
       - key: SEED_DEMO
         value: "false"
-      - key: ALLOW_REGISTRATION
-        value: "true"
       - key: MAX_UPLOAD_MB
         value: "25"
       # Conta administradora criada no primeiro deploy (preencha ao criar o Blueprint)
@@ -42,7 +40,7 @@ services:
         sync: false
       - key: ADMIN_PASSWORD
         sync: false
-      # Opcional: restringe o cadastro ao domínio da empresa (ex.: ruvolo.com.br)
+      # Opcional: restringe as contas criadas no painel ao domínio da empresa (ex.: ruvolo.com.br)
       - key: ALLOWED_EMAIL_DOMAIN
         sync: false
       # Opcional: Cloudinary para os arquivos (sem ele, ficam no PostgreSQL)

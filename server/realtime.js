@@ -11,6 +11,8 @@ export const emitToUsers = (uids, event, data) => {
   if (io && uids.length) io.to(uids.map((u) => `user:${u}`)).emit(event, data);
 };
 export const broadcast = (event, data) => io?.emit(event, data);
+/** Derruba as conexões abertas de um usuário (desativado ou com sessões encerradas). */
+export const disconnectUser = (uid) => io?.in(`user:${uid}`).disconnectSockets(true);
 
 export async function broadcastPresence(uid) {
   const u = await chat.getUser(uid);

@@ -1,6 +1,8 @@
 import { api } from './api.js';
 import { icons } from './icons.js';
 import * as U from './utils.js';
+import { getPrefs, setPrefs, applyPrefs, isDark, WALLPAPERS, wallpaperColor, doodleUrl } from './prefs.js';
+import { openAdmin, adminRefresh } from './admin.js';
 
 /* ==========================================================================
  * Estado
@@ -30,6 +32,7 @@ const state = {
   query: '',
   msgQuery: '',
   loadingMore: false,
+  reply: null, // mensagem sendo respondida na conversa ativa
 };
 
 let socket = null;
@@ -42,7 +45,9 @@ const typingState = { active: false, conversationId: null, timer: null };
 document.addEventListener('DOMContentLoaded', init);
 
 async function init() {
+  applyPrefs();
   $$('[data-icon]').forEach((node) => (node.innerHTML = icons[node.dataset.icon] || ''));
+  renderThemeButton();
   bindAuth();
   bindApp();
   api.onUnauthorized = () => location.reload();
@@ -57,7 +62,7 @@ async function init() {
     } catch {
       /* servidor indisponível: o formulário mostrará o erro */
     }
-    showAuth('login');
+    showAuth();
   } finally {
     $('#splash').classList.add('hidden');
   }
@@ -66,27 +71,14 @@ async function init() {
 /* ==========================================================================
  * Autenticação
  * ======================================================================== */
-function showAuth(mode) {
+function showAuth() {
   $('#app').classList.add('hidden');
   $('#help-btn').classList.add('hidden');
   $('#auth').classList.remove('hidden');
-  $('#login-form').classList.toggle('hidden', mode !== 'login');
-  $('#register-form').classList.toggle('hidden', mode !== 'register');
-  $$('[data-register-only]').forEach((n) => n.classList.toggle('hidden', state.config.allowRegistration === false));
-  if (state.config.allowedDomain) {
-    $('#register-hint').textContent = `Use seu e-mail corporativo @${state.config.allowedDomain}.`;
-  }
-  $(`#${mode}-form input`).focus();
+  $('#login-form input').focus();
 }
 
 function bindAuth() {
-  $$('[data-auth]').forEach((a) =>
-    a.addEventListener('click', (e) => {
-      e.preventDefault();
-      showAuth(a.dataset.auth);
-    }),
-  );
-
   const handle = (formId, url) => {
     const form = $(formId);
     form.addEventListener('submit', async (e) => {
@@ -109,7 +101,6 @@ function bindAuth() {
     });
   };
   handle('#login-form', '/api/auth/login');
-  handle('#register-form', '/api/auth/register');
 }
 
 async function startApp(user) {
@@ -160,6 +151,7 @@ function connectSocket() {
   socket.on('user:updated', onUserUpdated);
   socket.on('conversation:upsert', onConversationUpsert);
   socket.on('conversation:removed', onConversationRemoved);
+  socket.on('user:deleted', onUserDeleted);
 }
 
 /** Após reconectar, recarrega o que pode ter sido perdido. */
@@ -231,8 +223,10 @@ function insertMessage(list, message, clientId) {
   if (clientId) {
     const i = list.findIndex((x) => x.clientId === clientId);
     if (i >= 0) {
-      if (list[i].attachment?.localUrl) setTimeout(() => URL.revokeObjectURL(list[i].attachment.localUrl), 60000);
-      list[i] = message;
+      // Mantém o clientId (chave do elemento na tela) e a prévia local da imagem: assim a
+      // mensagem confirmada não é redesenhada do zero e a imagem não pisca.
+      const localUrl = list[i].attachment?.localUrl;
+      list[i] = { ...message, clientId, attachment: message.attachment && localUrl ? { ...message.attachment, localUrl } : message.attachment };
       return;
     }
   }
@@ -301,6 +295,7 @@ function onPresence({ userId, online, status, lastSeen }) {
   renderProfile();
   renderList();
   renderHeader();
+  adminRefresh();
   if (!$('#info-panel').classList.contains('hidden')) renderInfo();
 }
 
@@ -310,6 +305,16 @@ function onUserUpdated(user) {
   renderProfile();
   renderList();
   renderHeader();
+  adminRefresh();
+}
+
+/** Conta excluída pelo administrador: mantém o nome no histórico, mas some das listas. */
+function onUserDeleted({ id }) {
+  const user = state.users.get(id);
+  if (user) user.active = false;
+  renderList();
+  renderHeader();
+  adminRefresh();
 }
 
 function onConversationUpsert(summary) {
@@ -364,8 +369,12 @@ async function openConversation(id) {
   if (state.activeId === id) return;
   saveDraft();
   stopTyping();
+  cancelReply();
   state.activeId = id;
   state.msgQuery = '';
+  const box = $('#messages');
+  box.replaceChildren();
+  delete box.dataset.conv;
   $('#msg-search').classList.add('hidden');
   $('#msg-search-input').value = '';
   $('#info-panel').classList.add('hidden');
@@ -407,6 +416,7 @@ async function openConversation(id) {
 function closeConversation() {
   saveDraft();
   stopTyping();
+  cancelReply();
   state.activeId = null;
   $('#app').classList.remove('chat-open');
   $('#chat-active').classList.add('hidden');
@@ -484,7 +494,7 @@ function renderList() {
   if (q && state.filter !== 'groups') {
     const withChat = new Set(items.filter((c) => c.type === 'direct' && c.lastMessage).map((c) => c.peerId));
     const people = [...state.users.values()].filter(
-      (u) => u.id !== state.me.id && !withChat.has(u.id) && (U.norm(u.name).includes(q) || U.norm(u.department).includes(q)),
+      (u) => u.active !== false && u.id !== state.me.id && !withChat.has(u.id) && (U.norm(u.name).includes(q) || U.norm(u.department).includes(q)),
     );
     if (people.length) {
       html += `<li class="list-section">COLABORADORES</li>`;
@@ -609,9 +619,40 @@ function highlight(text, q) {
   return out + U.esc(text.slice(last));
 }
 
+/** Texto curto que representa uma mensagem (citações, barra de resposta). */
+function snippetOf(m) {
+  if (!m) return '';
+  if (m.type === 'call') return '📹 Chamada de vídeo';
+  const a = m.attachment;
+  if (a) {
+    const icon = /^image\//.test(a.mime || '') ? '📷' : '📎';
+    return `${icon} ${m.body || (icon === '📷' ? 'Foto' : a.name)}`;
+  }
+  return m.body || '';
+}
+
+function quoteHtml(r) {
+  const mineQuote = r.senderId === state.me.id;
+  const name = mineQuote ? 'Você' : r.senderName || 'Usuário removido';
+  const color = mineQuote ? 'var(--primary)' : r.senderColor || 'var(--primary)';
+  return `<div class="quote" data-jump="${r.id}" style="--qc:${U.esc(color)}"><strong>${U.esc(name)}</strong><span>${U.esc(snippetOf(r))}</span></div>`;
+}
+
+/** Monta a citação a partir de uma mensagem carregada (para a mensagem otimista e a barra). */
+const replyFrom = (m) => ({
+  id: m.id,
+  type: m.type,
+  body: (m.body || '').slice(0, 300),
+  senderId: m.senderId,
+  senderName: m.senderName,
+  senderColor: m.senderColor,
+  attachment: m.attachment ? { name: m.attachment.name, mime: m.attachment.mime } : null,
+});
+
+const canReply = (m) => m && typeof m.id === 'number' && m.type !== 'system';
+
 function messageHtml(m, { first, last, isGroup }) {
   const mine = m.senderId === state.me.id;
-  const status = mine ? statusOf(m) : null;
   const classes = ['msg', mine ? 'out' : 'in', first && 'first', last && 'last', m.failed && 'failed'].filter(Boolean).join(' ');
 
   const avatar =
@@ -644,12 +685,51 @@ function messageHtml(m, { first, last, isGroup }) {
   }
   if (m.body && m.type !== 'call') content += `<div class="msg-text">${highlight(m.body, state.msgQuery)}</div>`;
 
-  const error = m.failed ? `<span class="msg-error">Não enviada • toque para tentar de novo</span>` : '';
-  const tick = mine ? `<span class="tick ${status}">${tickIcon(status)}</span>` : '';
+  let quote = '';
+  if (m.replyTo) quote = quoteHtml(m.replyTo);
+  else if (m.replyToId) quote = `<div class="quote gone"><span>Mensagem original indisponível</span></div>`;
 
-  return `<div class="${classes}" data-id="${U.esc(m.id)}">${avatar}
-    <div class="bubble">${sender}${content}<div class="msg-meta">${error}<span>${U.time(m.createdAt)}</span>${tick}</div></div>
+  const error = m.failed ? `<span class="msg-error">Não enviada • toque para tentar de novo</span>` : '';
+  // O ícone de status é preenchido depois (updateTicks), para que uma mudança de
+  // "entregue" para "lida" não obrigue a redesenhar a mensagem inteira.
+  const tick = mine ? `<span class="tick"></span>` : '';
+  const reply = canReply(m) ? `<button class="reply-btn" data-reply title="Responder" aria-label="Responder">${icons.reply}</button>` : '';
+
+  return `<div class="${classes}" data-id="${U.esc(m.id)}"><span class="swipe-ic">${icons.reply}</span>${avatar}
+    <div class="bubble">${sender}${quote}${content}<div class="msg-meta">${error}<span>${U.time(m.createdAt)}</span>${tick}</div></div>${reply}
   </div>`;
+}
+
+/**
+ * Atualiza a lista na tela reaproveitando os elementos que não mudaram (por chave).
+ * Antes, todo o HTML era substituído a cada mensagem: as imagens recarregavam e a
+ * animação de entrada rodava em todos os balões, o que fazia a conversa "piscar".
+ */
+function patchChildren(box, items) {
+  for (const el of [...box.children]) if (!el.dataset.key) el.remove();
+  const old = new Map([...box.children].map((el) => [el.dataset.key, el]));
+  const tpl = document.createElement('template');
+  const byKey = new Map();
+  let prev = null;
+  for (const item of items) {
+    let el = old.get(item.key);
+    old.delete(item.key);
+    if (!el || el._html !== item.html) {
+      tpl.innerHTML = item.html;
+      const fresh = tpl.content.firstElementChild;
+      fresh.dataset.key = item.key;
+      fresh._html = item.html;
+      if (!el && item.enter) fresh.classList.add('enter');
+      if (el) el.replaceWith(fresh);
+      el = fresh;
+    }
+    const expected = prev ? prev.nextElementSibling : box.firstElementChild;
+    if (expected !== el) box.insertBefore(el, expected);
+    byKey.set(item.key, el);
+    prev = el;
+  }
+  for (const el of old.values()) el.remove();
+  return byKey;
 }
 
 function renderMessages({ toBottom = false, prepend = false } = {}) {
@@ -659,6 +739,7 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
   const c = state.convs.get(id);
   const isGroup = c?.type === 'group';
   const list = state.messages.get(id);
+  const sameConv = box.dataset.conv === String(id);
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
   const prevHeight = box.scrollHeight;
   const prevTop = box.scrollTop;
@@ -666,35 +747,43 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
   const q = U.norm(state.msgQuery);
   const msgs = q ? list.filter((m) => m.type !== 'system' && U.norm(`${m.body} ${m.attachment?.name || ''}`).includes(q)) : list;
 
-  const parts = [`<div class="notice"><span>${icons.check}Conversas protegidas no ambiente interno da Ruvolo</span></div>`];
-  if (state.hasMore.get(id) && !q) parts.push(`<div class="loading-more">${state.loadingMore ? 'Carregando…' : 'Role para cima para ver mensagens anteriores'}</div>`);
+  const items = [{ key: 'notice', html: `<div class="notice"><span>${icons.check}Conversas protegidas no ambiente interno da Ruvolo</span></div>` }];
+  if (state.hasMore.get(id) && !q) {
+    items.push({ key: 'more', html: `<div class="loading-more">${state.loadingMore ? 'Carregando…' : 'Role para cima para ver mensagens anteriores'}</div>` });
+  }
 
   const groupable = (a, b) =>
     a && b && a.type !== 'system' && b.type !== 'system' && a.senderId === b.senderId &&
     U.dayKey(a.createdAt) === U.dayKey(b.createdAt) && Math.abs(new Date(b.createdAt) - new Date(a.createdAt)) < 5 * 60 * 1000;
+  // Só anima mensagens que acabaram de chegar na conversa que já está aberta
+  const isFresh = (m) => sameConv && !prepend && Date.now() - new Date(m.createdAt).getTime() < 15000;
+  const keyOf = (m) => `m-${m.clientId || m.id}`;
 
   let lastDay = null;
   msgs.forEach((m, i) => {
     const day = U.dayKey(m.createdAt);
     if (day !== lastDay) {
-      parts.push(`<div class="day-sep"><span>${U.dayLabel(m.createdAt)}</span></div>`);
+      items.push({ key: `day-${day}`, html: `<div class="day-sep"><span>${U.dayLabel(m.createdAt)}</span></div>` });
       lastDay = day;
     }
     if (m.type === 'system') {
-      parts.push(`<div class="sys"><span>${U.esc(m.body)}</span></div>`);
+      items.push({ key: keyOf(m), html: `<div class="sys"><span>${U.esc(m.body)}</span></div>` });
       return;
     }
     const prev = msgs[i - 1];
     const next = msgs[i + 1];
-    parts.push(messageHtml(m, { first: !groupable(prev, m) || U.dayKey(prev.createdAt) !== day, last: !groupable(m, next), isGroup }));
+    const html = messageHtml(m, { first: !groupable(prev, m) || U.dayKey(prev.createdAt) !== day, last: !groupable(m, next), isGroup });
+    items.push({ key: keyOf(m), html, enter: isFresh(m) });
   });
 
-  if (q && !msgs.length) parts.push(`<div class="sys"><span>Nenhuma mensagem encontrada para "${U.esc(state.msgQuery)}"</span></div>`);
+  if (q && !msgs.length) items.push({ key: 'no-result', html: `<div class="sys"><span>Nenhuma mensagem encontrada para "${U.esc(state.msgQuery)}"</span></div>` });
   if (!q && !list.filter((m) => m.type !== 'system').length) {
-    parts.push(`<div class="empty-chat"><span class="big">👋</span><strong>Diga olá!</strong><span>Envie a primeira mensagem desta conversa.</span></div>`);
+    items.push({ key: 'empty', html: `<div class="empty-chat"><span class="big">👋</span><strong>Diga olá!</strong><span>Envie a primeira mensagem desta conversa.</span></div>` });
   }
 
-  box.innerHTML = parts.join('');
+  const nodes = patchChildren(box, items);
+  box.dataset.conv = String(id);
+  updateTicks(msgs, nodes, keyOf);
 
   const stick = toBottom || (nearBottom && !prepend);
   if (prepend) box.scrollTop = box.scrollHeight - prevHeight + prevTop;
@@ -705,6 +794,20 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
     $$('img', box).forEach((img) => {
       if (!img.complete) img.addEventListener('load', () => (box.scrollTop = box.scrollHeight), { once: true });
     });
+  }
+}
+
+/** Atualiza só os ícones de enviado/entregue/lido. */
+function updateTicks(msgs, nodes, keyOf) {
+  for (const m of msgs) {
+    if (m.senderId !== state.me.id || m.type === 'system') continue;
+    const tick = nodes.get(keyOf(m))?.querySelector('.tick');
+    if (!tick) continue;
+    const status = statusOf(m);
+    if (tick._status === status) continue;
+    tick._status = status;
+    tick.className = `tick ${status}`;
+    tick.innerHTML = tickIcon(status);
   }
 }
 
@@ -778,14 +881,18 @@ async function sendText() {
   state.drafts.delete(id);
   $('#emoji-panel').classList.add('hidden');
 
-  const temp = makeTemp(id, { body });
+  const temp = makeTemp(id, { body, ...takeReply() });
   pushTemp(temp);
   await deliverText(temp);
 }
 
 async function deliverText(temp) {
   try {
-    const message = await api.post(`/api/conversations/${temp.conversationId}/messages`, { body: temp.body, clientId: temp.clientId });
+    const message = await api.post(`/api/conversations/${temp.conversationId}/messages`, {
+      body: temp.body,
+      clientId: temp.clientId,
+      replyToId: temp.replyToId || undefined,
+    });
     confirmTemp(temp, message);
   } catch (err) {
     failTemp(temp, err);
@@ -795,10 +902,15 @@ async function deliverText(temp) {
 }
 
 async function uploadFiles(files) {
-  for (const file of files) await uploadFile(file);
+  // A resposta (se houver) vale para o primeiro arquivo, como nos apps de mensagem
+  let reply = takeReply();
+  for (const file of files) {
+    await uploadFile(file, reply);
+    reply = {};
+  }
 }
 
-async function uploadFile(file) {
+async function uploadFile(file, reply = {}) {
   const id = state.activeId;
   if (!id || !state.messages.has(id)) return;
   const max = state.config.maxUploadMb || 25;
@@ -811,6 +923,7 @@ async function uploadFile(file) {
     progress: 0,
     file,
     attachment: { name: file.name || 'imagem.png', size: file.size, mime: file.type, localUrl: isImage ? URL.createObjectURL(file) : null },
+    ...reply,
   });
   pushTemp(temp);
   await deliverFile(temp);
@@ -820,6 +933,7 @@ async function deliverFile(temp) {
   const form = new FormData();
   form.append('clientId', temp.clientId);
   form.append('caption', '');
+  if (temp.replyToId) form.append('replyToId', String(temp.replyToId));
   form.append('file', temp.file, temp.attachment.name);
   try {
     const message = await api.upload(`/api/conversations/${temp.conversationId}/attachments`, form, (p) => {
@@ -847,6 +961,112 @@ function retry(messageId) {
   renderMessages();
   if (temp.file) deliverFile(temp);
   else deliverText(temp);
+}
+
+/* ==========================================================================
+ * Responder mensagens
+ * ======================================================================== */
+function startReply(messageId) {
+  const m = (state.messages.get(state.activeId) || []).find((x) => x.id === messageId);
+  if (!canReply(m)) return;
+  state.reply = m;
+  const r = replyFrom(m);
+  const mineQuote = r.senderId === state.me.id;
+  const quote = $('#reply-quote');
+  quote.style.setProperty('--qc', mineQuote ? 'var(--primary)' : r.senderColor || 'var(--primary)');
+  quote.innerHTML = `<strong>${U.esc(mineQuote ? 'Você' : r.senderName || 'Usuário removido')}</strong><span>${U.esc(snippetOf(r))}</span>`;
+  $('#reply-bar').classList.remove('hidden');
+  const box = $('#messages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+  if (atBottom) box.scrollTop = box.scrollHeight;
+  $('#composer-input').focus();
+}
+
+function cancelReply() {
+  state.reply = null;
+  $('#reply-bar').classList.add('hidden');
+}
+
+/** Consome a resposta pendente e devolve os campos para a mensagem otimista. */
+function takeReply() {
+  const m = state.reply;
+  cancelReply();
+  return m ? { replyToId: m.id, replyTo: replyFrom(m) } : {};
+}
+
+/** Rola até a mensagem citada (carregando mensagens antigas se preciso) e a destaca. */
+async function jumpToMessage(messageId) {
+  const id = state.activeId;
+  if (state.msgQuery) closeMsgSearch();
+  const has = () => (state.messages.get(id) || []).some((m) => m.id === messageId);
+  for (let i = 0; i < 20 && !has() && state.hasMore.get(id) && state.activeId === id; i++) await loadOlder({ force: true });
+  const el = $(`#messages [data-id="${messageId}"]`);
+  if (!el) return toast('A mensagem original não está mais disponível.');
+  el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  el.classList.remove('flash');
+  void el.offsetWidth;
+  el.classList.add('flash');
+  setTimeout(() => el.classList.remove('flash'), 1700);
+}
+
+/** Arrastar uma mensagem para o lado (dedo ou mouse) para respondê-la. */
+function bindSwipeToReply(box) {
+  const THRESHOLD = 60;
+  let drag = null;
+  let suppressClick = false;
+
+  box.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || e.target.closest('a, button, .quote, video, audio')) return;
+    const el = e.target.closest('.msg');
+    if (!el || !el.querySelector('[data-reply]')) return;
+    drag = { el, id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, active: false };
+  });
+
+  box.addEventListener('pointermove', (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (!drag.active) {
+      if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) return (drag = null);
+      if (dx < 12 || dx < Math.abs(dy) * 1.5) return;
+      drag.active = true;
+      box.classList.add('swiping');
+      window.getSelection()?.removeAllRanges();
+      try {
+        box.setPointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
+    }
+    drag.dx = Math.max(0, Math.min(dx - 12, 90));
+    drag.el.style.setProperty('--swipe', `${drag.dx}px`);
+    drag.el.style.setProperty('--swipe-p', String(Math.min(drag.dx / THRESHOLD, 1)));
+    const ready = drag.dx >= THRESHOLD;
+    if (ready && !drag.el.classList.contains('swipe-ready')) navigator.vibrate?.(12);
+    drag.el.classList.toggle('swipe-ready', ready);
+  });
+
+  const finish = (e) => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const { el, dx, active } = drag;
+    drag = null;
+    if (!active) return;
+    box.classList.remove('swiping');
+    suppressClick = true;
+    setTimeout(() => (suppressClick = false), 0);
+    el.classList.add('swipe-back');
+    el.style.setProperty('--swipe', '0px');
+    el.style.setProperty('--swipe-p', '0');
+    setTimeout(() => el.classList.remove('swipe-back', 'swipe-ready'), 220);
+    if (dx >= THRESHOLD) startReply(Number(el.dataset.id));
+  };
+  box.addEventListener('pointerup', finish);
+  box.addEventListener('pointercancel', finish);
+  box.addEventListener('click', (e) => {
+    if (!suppressClick) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, true);
 }
 
 function stopTyping() {
@@ -1046,7 +1266,7 @@ function peopleListHtml(users, { selectable = false, selected = new Set() } = {}
 }
 
 const otherUsers = (exclude = new Set()) =>
-  [...state.users.values()].filter((u) => u.id !== state.me.id && !exclude.has(u.id)).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  [...state.users.values()].filter((u) => u.active !== false && u.id !== state.me.id && !exclude.has(u.id)).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
 const filterUsers = (users, q) => users.filter((u) => U.norm(`${u.name} ${u.department} ${u.email}`).includes(U.norm(q)));
 
@@ -1246,6 +1466,74 @@ function openAddMembers() {
   });
 }
 
+/* ==========================================================================
+ * Aparência: modo noturno e papel de parede
+ * ======================================================================== */
+function renderThemeButton() {
+  const dark = isDark();
+  const btn = $('#theme-btn');
+  btn.innerHTML = dark ? icons.sun : icons.moon;
+  btn.title = dark ? 'Modo claro' : 'Modo noturno';
+}
+
+function toggleTheme() {
+  setPrefs({ theme: isDark() ? 'light' : 'dark' });
+  renderThemeButton();
+}
+
+function openAppearance() {
+  const root = document.createElement('div');
+  root.style.display = 'contents';
+  openModal('Aparência', root, { width: 520 });
+
+  const render = () => {
+    const prefs = getPrefs();
+    const dark = isDark(prefs);
+    const themes = [
+      ['light', 'Claro', icons.sun],
+      ['dark', 'Noturno', icons.moon],
+      ['auto', 'Automático', icons.monitor],
+    ];
+    root.innerHTML = `
+      <p class="field-title">Tema</p>
+      <div class="seg">${themes.map(([id, label, ic]) => `<button type="button" data-theme-opt="${id}" class="${prefs.theme === id ? 'active' : ''}">${ic}${label}</button>`).join('')}</div>
+      <p class="hint">"Automático" acompanha o modo claro/escuro do seu computador ou celular.</p>
+      <p class="field-title">Papel de parede da conversa</p>
+      <div class="wp-grid">${WALLPAPERS.map(
+        (w) => `<button type="button" class="wp-opt ${prefs.wallpaper === w.id ? 'active' : ''}" data-wp="${w.id}"
+          style="background-color:${wallpaperColor(w.id, dark)};background-image:${prefs.doodles ? doodleUrl(dark).replace(/"/g, "'") : 'none'}">${U.esc(w.name)}</button>`,
+      ).join('')}</div>
+      <label class="check-row"><input type="checkbox" data-doodles ${prefs.doodles ? 'checked' : ''}> Mostrar desenhos de copos e taças</label>
+      <div class="modal-actions"><button class="btn primary" data-close>Pronto</button></div>`;
+  };
+  root.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-theme-opt]');
+    const w = e.target.closest('[data-wp]');
+    if (t) setPrefs({ theme: t.dataset.themeOpt });
+    else if (w) setPrefs({ wallpaper: w.dataset.wp });
+    else return;
+    renderThemeButton();
+    render();
+  });
+  root.addEventListener('change', (e) => {
+    if (!e.target.matches('[data-doodles]')) return;
+    setPrefs({ doodles: e.target.checked });
+    render();
+  });
+  render();
+}
+
+function showAdmin() {
+  openAdmin({ state, api, icons, U, openModal, openMenu, confirmDialog, toast, avatarHtml, startChat });
+}
+
+/** Abre (ou cria) a conversa individual com um colaborador. */
+async function startChat(userId) {
+  const conv = await api.post('/api/conversations/direct', { userId });
+  state.convs.set(conv.id, { ...state.convs.get(conv.id), ...conv });
+  navigate(conv.id);
+}
+
 function openHelp() {
   openModal(
     'Ajuda',
@@ -1395,6 +1683,8 @@ function bindApp() {
   $('#new-chat-btn').addEventListener('click', () => openNewChat());
   $('#empty-new-btn').addEventListener('click', () => openNewChat());
   $('#help-btn').addEventListener('click', openHelp);
+  $('#theme-btn').addEventListener('click', toggleTheme);
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', renderThemeButton);
 
   // Perfil
   $('#profile-menu-btn').addEventListener('click', (e) => {
@@ -1413,7 +1703,9 @@ function bindApp() {
         },
       })),
       '-',
+      ...(state.me.role === 'admin' ? [{ text: 'Painel do administrador', icon: 'shield', action: showAdmin }] : []),
       { text: 'Editar perfil', icon: 'user', action: openProfileModal },
+      { text: 'Aparência', icon: 'palette', action: openAppearance },
       { text: 'Nova conversa', icon: 'chat', action: () => openNewChat() },
       { text: 'Novo grupo', icon: 'users', action: () => openNewChat('group') },
       { text: 'Ajuda e atalhos', icon: 'info', action: openHelp },
@@ -1507,10 +1799,19 @@ function bindApp() {
 
   // Mensagens
   const box = $('#messages');
-  box.addEventListener('scroll', loadOlder);
+  box.addEventListener('scroll', () => loadOlder());
   box.addEventListener('click', (e) => {
+    const replyBtn = e.target.closest('[data-reply]');
+    if (replyBtn) return startReply(Number(replyBtn.closest('.msg').dataset.id));
+    const jump = e.target.closest('[data-jump]');
+    if (jump) return jumpToMessage(Number(jump.dataset.jump));
     const failed = e.target.closest('.msg.failed');
     if (failed) retry(failed.dataset.id);
+  });
+  bindSwipeToReply(box);
+  $('#reply-cancel').addEventListener('click', () => {
+    cancelReply();
+    $('#composer-input').focus();
   });
 
   // Composer
@@ -1572,6 +1873,7 @@ function bindApp() {
     }
     if (e.key === 'Escape' && !document.querySelector('.modal-backdrop')) {
       if (openMenuEl) return closeMenu();
+      if (state.reply) return cancelReply();
       if (!$('#emoji-panel').classList.contains('hidden')) return $('#emoji-panel').classList.add('hidden');
       if (!$('#info-panel').classList.contains('hidden')) return $('#info-panel').classList.add('hidden');
       if (!$('#msg-search').classList.contains('hidden')) return closeMsgSearch();
@@ -1602,10 +1904,10 @@ function closeMsgSearch() {
   }
 }
 
-async function loadOlder() {
+async function loadOlder({ force = false } = {}) {
   const id = state.activeId;
   const box = $('#messages');
-  if (!id || state.loadingMore || !state.hasMore.get(id) || state.msgQuery || box.scrollTop > 120) return;
+  if (!id || state.loadingMore || !state.hasMore.get(id) || state.msgQuery || (!force && box.scrollTop > 120)) return;
   const list = state.messages.get(id);
   const first = list.find((m) => typeof m.id === 'number');
   if (!first) return;

@@ -21,7 +21,8 @@ export function pickColor(seed = '') {
  * ------------------------------------------------------------------------- */
 export const getUser = (id) => (Number.isInteger(Number(id)) ? prisma.user.findUnique({ where: { id: Number(id) } }) : null);
 export const getUserByEmail = (email) => prisma.user.findUnique({ where: { email: String(email).trim().toLowerCase() } });
-export const listUsers = () => prisma.user.findMany({ where: { active: true }, orderBy: { name: 'asc' } });
+/** Todos os usuários (inclusive desativados, para manter nomes no histórico). */
+export const listUsers = () => prisma.user.findMany({ orderBy: { name: 'asc' } });
 export const countUsers = () => prisma.user.count();
 
 export async function createUser({ name, email, password, passwordHash, department = '', role = 'member', status = 'available', color }, db = prisma) {
@@ -41,10 +42,14 @@ export async function createUser({ name, email, password, passwordHash, departme
 export function updateUser(id, fields) {
   const data = {};
   if (fields.name !== undefined) data.name = fields.name;
+  if (fields.email !== undefined) data.email = fields.email.trim().toLowerCase();
   if (fields.department !== undefined) data.department = fields.department;
+  if (fields.role !== undefined) data.role = fields.role.toUpperCase();
+  if (fields.active !== undefined) data.active = fields.active;
   if (fields.status !== undefined) data.status = fields.status.toUpperCase();
   if (fields.passwordHash !== undefined) data.passwordHash = fields.passwordHash;
   if (fields.lastSeen !== undefined) data.lastSeen = fields.lastSeen;
+  if (fields.endSessions) data.sessionVersion = { increment: 1 };
   return prisma.user.update({ where: { id }, data });
 }
 
@@ -58,6 +63,7 @@ export function publicUser(u, online = false) {
     status: lower(u.status),
     color: u.color,
     lastSeen: iso(u.lastSeen),
+    active: u.active,
     online,
   };
 }
@@ -88,7 +94,30 @@ export const getConversation = (id) => prisma.conversation.findUnique({ where: {
 const messageInclude = {
   sender: { select: { name: true, color: true } },
   attachment: { select: { id: true, name: true, mimeType: true, size: true } },
+  replyTo: {
+    select: {
+      id: true,
+      type: true,
+      body: true,
+      senderId: true,
+      sender: { select: { name: true, color: true } },
+      attachment: { select: { name: true, mimeType: true } },
+    },
+  },
 };
+
+function serializeReply(r) {
+  if (!r) return null;
+  return {
+    id: r.id,
+    type: lower(r.type),
+    body: r.body.slice(0, 300),
+    senderId: r.senderId,
+    senderName: r.sender?.name ?? null,
+    senderColor: r.sender?.color ?? null,
+    attachment: r.attachment ? { name: r.attachment.name, mime: r.attachment.mimeType } : null,
+  };
+}
 
 function serializeMessage(m) {
   if (!m) return null;
@@ -96,7 +125,7 @@ function serializeMessage(m) {
     id: m.id,
     conversationId: m.conversationId,
     senderId: m.senderId,
-    senderName: m.sender?.name ?? null,
+    senderName: m.sender?.name ?? (m.type === 'SYSTEM' ? null : 'Usuário removido'),
     senderColor: m.sender?.color ?? null,
     type: lower(m.type),
     body: m.body,
@@ -104,6 +133,8 @@ function serializeMessage(m) {
     attachment: m.attachment
       ? { id: m.attachment.id, name: m.attachment.name, mime: m.attachment.mimeType, size: m.attachment.size, url: `/api/files/${m.attachment.id}` }
       : null,
+    replyToId: m.replyToId ?? null,
+    replyTo: serializeReply(m.replyTo),
   };
 }
 
@@ -122,10 +153,10 @@ export async function listMessages(conversationId, { before, limit = 50 } = {}) 
   return { messages: rows.slice(0, limit).reverse().map(serializeMessage), hasMore };
 }
 
-export async function createMessage({ conversationId, senderId = null, type = 'text', body = '', attachmentId = null, createdAt = new Date() }, db = null) {
+export async function createMessage({ conversationId, senderId = null, type = 'text', body = '', attachmentId = null, replyToId = null, createdAt = new Date() }, db = null) {
   const run = async (tx) => {
     const message = await tx.message.create({
-      data: { conversationId, senderId, type: type.toUpperCase(), body, attachmentId, createdAt },
+      data: { conversationId, senderId, type: type.toUpperCase(), body, attachmentId, replyToId, createdAt },
       include: messageInclude,
     });
     await tx.conversation.update({ where: { id: conversationId }, data: { updatedAt: createdAt } });
@@ -138,6 +169,14 @@ export async function createMessage({ conversationId, senderId = null, type = 't
     return serializeMessage(message);
   };
   return db ? run(db) : prisma.$transaction(run);
+}
+
+/** Valida que a mensagem respondida existe na mesma conversa (e não é de sistema). */
+export async function validReplyTarget(conversationId, replyToId) {
+  const id = Number(replyToId);
+  if (!Number.isInteger(id) || id <= 0) return null;
+  const target = await prisma.message.findFirst({ where: { id, conversationId, type: { not: 'SYSTEM' } }, select: { id: true } });
+  return target?.id ?? null;
 }
 
 export const systemMessage = (conversationId, body, db) => createMessage({ conversationId, type: 'system', body }, db);
@@ -349,3 +388,77 @@ export async function markAllDelivered(userId) {
 }
 
 export const ping = () => prisma.$queryRaw`SELECT 1`;
+
+/* ----------------------------------------------------------------------------
+ * Administração
+ * ------------------------------------------------------------------------- */
+/** Usuários com estatísticas de uso para o painel do administrador. */
+export async function listUsersForAdmin() {
+  const [users, sent, convs] = await Promise.all([
+    prisma.user.findMany({ orderBy: { name: 'asc' } }),
+    prisma.message.groupBy({ by: ['senderId'], _count: { _all: true }, _max: { createdAt: true }, where: { senderId: { not: null } } }),
+    prisma.conversationMember.groupBy({ by: ['userId'], _count: { _all: true } }),
+  ]);
+  const sentBy = new Map(sent.map((r) => [r.senderId, r]));
+  const convsBy = new Map(convs.map((r) => [r.userId, r._count._all]));
+  return users.map((u) => ({
+    user: u,
+    createdAt: iso(u.createdAt),
+    messageCount: sentBy.get(u.id)?._count._all ?? 0,
+    lastMessageAt: iso(sentBy.get(u.id)?._max.createdAt),
+    conversationCount: convsBy.get(u.id) ?? 0,
+  }));
+}
+
+export const countActiveAdmins = (excludeId) =>
+  prisma.user.count({ where: { role: 'ADMIN', active: true, ...(excludeId ? { id: { not: excludeId } } : {}) } });
+
+/** Conversas de um usuário, com nomes legíveis (para escolher o que exportar). */
+export async function conversationsForExport(userId) {
+  const rows = await prisma.conversation.findMany({
+    where: { members: { some: { userId } } },
+    include: {
+      members: { include: { user: { select: { id: true, name: true } } } },
+      _count: { select: { messages: true } },
+    },
+    orderBy: { updatedAt: 'desc' },
+  });
+  return rows.map((c) => {
+    const others = c.members.filter((m) => m.userId !== userId).map((m) => m.user.name);
+    return {
+      id: c.id,
+      type: lower(c.type),
+      title: c.type === 'GROUP' ? c.name : `Conversa com ${others[0] || 'usuário removido'}`,
+      participants: c.members.map((m) => m.user.name),
+      messageCount: c._count.messages,
+      updatedAt: iso(c.updatedAt),
+    };
+  });
+}
+
+/** Mensagens das conversas escolhidas, em ordem cronológica, para exportação. */
+export function messagesForExport(conversationIds, { from, to } = {}) {
+  const createdAt = {};
+  if (from) createdAt.gte = from;
+  if (to) createdAt.lte = to;
+  return prisma.message.findMany({
+    where: { conversationId: { in: conversationIds }, ...(from || to ? { createdAt } : {}) },
+    include: messageInclude,
+    orderBy: [{ conversationId: 'asc' }, { id: 'asc' }],
+  });
+}
+
+/** Exclui definitivamente um usuário, saindo antes dos grupos (para promover outro admin ou apagar grupos vazios). */
+export async function deleteUser(userId) {
+  const groups = await prisma.conversationMember.findMany({
+    where: { userId, conversation: { type: 'GROUP' } },
+    select: { conversationId: true },
+  });
+  const affected = [];
+  for (const { conversationId } of groups) {
+    const { deleted } = await removeMember(conversationId, userId);
+    if (!deleted) affected.push(conversationId);
+  }
+  await prisma.user.delete({ where: { id: userId } });
+  return affected;
+}

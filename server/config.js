@@ -28,7 +28,6 @@ export const config = {
   host: env.HOST || '0.0.0.0',
   jwtSecret,
   sessionDays: 7,
-  allowRegistration: bool(env.ALLOW_REGISTRATION, true),
   allowedDomain: (env.ALLOWED_EMAIL_DOMAIN || '').trim().toLowerCase().replace(/^@/, ''),
   maxUploadMb: Math.min(Math.max(Number(env.MAX_UPLOAD_MB) || 25, 1), 100),
   seedDemo: bool(env.SEED_DEMO, !isProduction),
@@ -49,7 +48,6 @@ export const config = {
 
 export function publicConfig() {
   return {
-    allowRegistration: config.allowRegistration,
     allowedDomain: config.allowedDomain,
     maxUploadMb: config.maxUploadMb,
     videoCall: Boolean(config.videoCallBaseUrl),

@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#ffffff">
   <title>Ruvolo • Conexão Interna</title>
   <link rel="icon" type="image/svg+xml" href="/img/icon.svg">
+  <script src="/js/theme.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&display=swap">
@@ -17,7 +18,7 @@
     <div class="logo logo-lg"><span>R</span></div>
   </div>
 
-  <!-- Login / Cadastro -->
+  <!-- Login -->
   <section id="auth" class="auth hidden">
     <div class="auth-card">
       <div class="brand">
@@ -39,28 +40,9 @@
         </label>
         <p class="form-error" role="alert"></p>
         <button class="btn primary block" type="submit">Entrar</button>
-        <p class="auth-switch" data-register-only>Ainda não tem acesso? <a href="#" data-auth="register">Criar conta</a></p>
+        <p class="auth-switch">Ainda não tem acesso? Fale com o administrador do sistema.</p>
       </form>
 
-      <form id="register-form" class="auth-form hidden" novalidate>
-        <h1>Criar conta</h1>
-        <p class="muted" id="register-hint">Preencha seus dados para entrar no chat interno.</p>
-        <label>Nome completo
-          <input name="name" autocomplete="name" placeholder="Ex.: Ana Pereira" maxlength="80" required>
-        </label>
-        <label>E-mail corporativo
-          <input name="email" type="email" autocomplete="email" placeholder="nome@ruvolo.com" required>
-        </label>
-        <label>Setor
-          <input name="department" placeholder="Ex.: Comercial, Produção…" maxlength="60">
-        </label>
-        <label>Senha
-          <input name="password" type="password" autocomplete="new-password" placeholder="Mínimo de 6 caracteres" required>
-        </label>
-        <p class="form-error" role="alert"></p>
-        <button class="btn primary block" type="submit">Criar conta</button>
-        <p class="auth-switch">Já tem conta? <a href="#" data-auth="login">Entrar</a></p>
-      </form>
     </div>
     <p class="auth-foot">Ruvolo Glass Company • Informação que aproxima</p>
   </section>
@@ -76,9 +58,12 @@
             <small>CONEXÃO INTERNA</small>
           </div>
         </div>
+        <div class="brand-actions">
+        <button class="icon-btn" id="theme-btn" title="Modo noturno" aria-label="Alternar modo noturno"></button>
         <button class="icon-btn bell" id="bell-btn" title="Notificações" aria-label="Notificações">
           <span data-icon="bell"></span><i class="bell-dot hidden"></i>
         </button>
+        </div>
       </header>
 
       <section class="profile">
@@ -153,6 +138,11 @@
 
         <div class="drop-overlay hidden" id="drop-overlay">
           <div><span data-icon="clip"></span>Solte os arquivos para enviar</div>
+        </div>
+
+        <div class="reply-bar hidden" id="reply-bar">
+          <div class="quote" id="reply-quote"></div>
+          <button class="icon-btn" id="reply-cancel" title="Cancelar resposta" aria-label="Cancelar resposta"><span data-icon="x"></span></button>
         </div>
 
         <footer class="composer">

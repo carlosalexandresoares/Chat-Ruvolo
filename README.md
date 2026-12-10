@@ -4,7 +4,8 @@ Chat corporativo interno (no estilo WhatsApp) para os colaboradores da Ruvolo tr
 
 ## Funcionalidades
 
-- **Login e cadastro** com sessão segura (cookie httpOnly + JWT, senhas com bcrypt). O cadastro pode ser restrito ao domínio de e-mail da empresa.
+- **Somente login**: as contas são criadas pelo administrador no **Painel do administrador** (editar, desativar, redefinir senha, encerrar sessões e exportar conversas). Sessão segura com cookie httpOnly + JWT e senhas com bcrypt.
+- **Responder mensagens** (arrastando a mensagem para o lado ou pelo botão de resposta), **modo noturno** e **papel de parede** com desenhos de copos e taças ou cor sólida.
 - **Conversas individuais e em grupo**, com mensagens em **tempo real** (WebSocket).
 - **Confirmações de envio, entrega e leitura**: ✓ enviada • ✓✓ entregue • ✓✓ verde lida por todos.
 - **"Digitando…"**, **presença online** e **"visto por último"**.
@@ -38,7 +39,7 @@ O arquivo `render.yaml` cria tudo de uma vez: o banco **ruvolo-chat-db** (Postgr
 2. No [Render](https://dashboard.render.com), clique em **New > Blueprint** e selecione o repositório.
 3. Preencha as variáveis pedidas:
    - `ADMIN_EMAIL` e `ADMIN_PASSWORD`: a primeira conta, com permissão de administrador.
-   - `ALLOWED_EMAIL_DOMAIN` (opcional): ex. `ruvolo.com.br`, para que só e-mails da empresa possam se cadastrar.
+   - `ALLOWED_EMAIL_DOMAIN` (opcional): ex. `ruvolo.com.br`, para que o painel do administrador só aceite contas com e-mail da empresa.
    - `CLOUDINARY_*` (opcional): sem ele, os arquivos ficam no PostgreSQL.
 4. Clique em **Apply**. A cada deploy, o servidor aplica as migrações (`prisma migrate deploy`) antes de iniciar.
 

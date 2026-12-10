@@ -8,6 +8,7 @@ import { signToken, setSessionCookie, clearSessionCookie, requireAuth } from './
 import * as chat from './chat.js';
 import { saveAttachment, openAttachment } from './storage.js';
 import { emitToUser, emitToUsers, broadcast, isOnline, broadcastPresence } from './realtime.js';
+import { adminRouter } from './admin.js';
 
 export const api = express.Router();
 
@@ -31,7 +32,7 @@ const MAX_MESSAGE = 4000;
 
 const toPublic = (u) => chat.publicUser(u, isOnline(u.id));
 
-// Limite de tentativas de login/cadastro por IP (janela deslizante)
+// Limite de tentativas de login por IP (janela deslizante)
 const attempts = new Map();
 function authLimiter(req, res, next) {
   const now = Date.now();
@@ -100,33 +101,6 @@ api.post('/auth/login', authLimiter, async (req, res) => {
   res.json({ user: toPublic(user) });
 });
 
-api.post('/auth/register', authLimiter, async (req, res) => {
-  if (!config.allowRegistration) fail(403, 'O cadastro está desativado. Fale com o administrador do sistema.');
-  const name = str(req.body?.name, 80);
-  const email = str(req.body?.email, 120).toLowerCase();
-  const department = str(req.body?.department, 60);
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-
-  if (name.length < 2) fail(400, 'Informe seu nome completo.');
-  if (!EMAIL_RE.test(email)) fail(400, 'Informe um e-mail válido.');
-  if (config.allowedDomain && !email.endsWith(`@${config.allowedDomain}`)) {
-    fail(400, `Use seu e-mail corporativo (@${config.allowedDomain}).`);
-  }
-  if (password.length < 6) fail(400, 'A senha deve ter pelo menos 6 caracteres.');
-  if (await chat.getUserByEmail(email)) fail(409, 'Já existe uma conta com este e-mail.');
-
-  let user;
-  try {
-    user = await chat.createUser({ name, email, password, department });
-  } catch (err) {
-    if (err.code === 'P2002') fail(409, 'Já existe uma conta com este e-mail.');
-    throw err;
-  }
-  setSessionCookie(res, signToken(user));
-  broadcast('user:updated', toPublic(user));
-  res.status(201).json({ user: toPublic(user) });
-});
-
 api.post('/auth/logout', (req, res) => {
   clearSessionCookie(res);
   res.json({ ok: true });
@@ -161,11 +135,16 @@ api.post('/me/password', async (req, res) => {
   const next = typeof req.body?.next === 'string' ? req.body.next : '';
   if (!(await bcrypt.compare(current, req.user.passwordHash))) fail(400, 'Senha atual incorreta.');
   if (next.length < 6) fail(400, 'A nova senha deve ter pelo menos 6 caracteres.');
-  await chat.updateUser(req.user.id, { passwordHash: await bcrypt.hash(next, 10) });
+  // Encerra as sessões de outros dispositivos e renova a deste
+  const user = await chat.updateUser(req.user.id, { passwordHash: await bcrypt.hash(next, 10), endSessions: true });
+  setSessionCookie(res, signToken(user));
   res.json({ ok: true });
 });
 
 api.get('/users', async (req, res) => res.json((await chat.listUsers()).map(toPublic)));
+
+/* ----- Administração (somente administradores) ----- */
+api.use('/admin', adminRouter);
 
 /* ----- Conversas ----- */
 api.get('/conversations', async (req, res) => res.json(await chat.listConversations(req.user.id)));
@@ -271,7 +250,8 @@ api.post('/conversations/:id/messages', async (req, res) => {
   const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
   if (!body) fail(400, 'A mensagem está vazia.');
   if (body.length > MAX_MESSAGE) fail(400, `A mensagem pode ter no máximo ${MAX_MESSAGE} caracteres.`);
-  const message = await chat.createMessage({ conversationId: cid, senderId: req.user.id, body });
+  const replyToId = await chat.validReplyTarget(cid, req.body?.replyToId);
+  const message = await chat.createMessage({ conversationId: cid, senderId: req.user.id, body, replyToId });
   await publishMessage(message, str(req.body?.clientId, 64) || null);
   res.status(201).json(message);
 });
@@ -310,6 +290,7 @@ api.post(
       type: 'file',
       body: str(req.body?.caption, MAX_MESSAGE),
       attachmentId: attachment.id,
+      replyToId: await chat.validReplyTarget(cid, req.body?.replyToId),
     });
     await publishMessage(message, str(req.body?.clientId, 64) || null);
     res.status(201).json(message);

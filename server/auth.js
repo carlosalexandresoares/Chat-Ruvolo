@@ -5,7 +5,7 @@ import { getUser } from './chat.js';
 export const COOKIE = 'ruvolo_session';
 
 export function signToken(user) {
-  return jwt.sign({ uid: user.id }, config.jwtSecret, { expiresIn: `${config.sessionDays}d` });
+  return jwt.sign({ uid: user.id, sv: user.sessionVersion ?? 0 }, config.jwtSecret, { expiresIn: `${config.sessionDays}d` });
 }
 
 export function setSessionCookie(res, token) {
@@ -31,7 +31,7 @@ export async function userFromToken(token) {
     return null;
   }
   const user = await getUser(payload.uid);
-  return user && user.active ? user : null;
+  return user && user.active && (payload.sv ?? 0) === user.sessionVersion ? user : null;
 }
 
 export async function requireAuth(req, res, next) {

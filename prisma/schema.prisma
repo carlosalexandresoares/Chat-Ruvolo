@@ -50,6 +50,8 @@ model User {
   status               UserStatus           @default(AVAILABLE)
   color                String               @db.VarChar(9)
   active               Boolean              @default(true)
+  /// Incrementado para encerrar todas as sessões abertas (troca de senha, desativação)
+  sessionVersion       Int                  @default(0)
   lastSeen             DateTime?
   createdAt            DateTime             @default(now())
   memberships          ConversationMember[]
@@ -102,13 +104,17 @@ model Message {
   type           MessageType  @default(TEXT)
   body           String       @default("")
   attachmentId   Int?
+  replyToId      Int?
   createdAt      DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User?        @relation(fields: [senderId], references: [id], onDelete: SetNull)
   attachment     Attachment?  @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
+  replyTo        Message?     @relation("Replies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        Message[]    @relation("Replies")
 
   @@index([conversationId, id])
   @@index([attachmentId])
+  @@index([replyToId])
   @@map("messages")
 }
 
