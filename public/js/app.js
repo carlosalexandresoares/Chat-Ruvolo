@@ -1099,22 +1099,48 @@ function autoGrow() {
 /* ==========================================================================
  * Notificações
  * ======================================================================== */
+/*
+ * Som de notificação. Os navegadores só liberam áudio depois que a pessoa interage
+ * com a página; por isso o áudio é "destravado" no primeiro clique/tecla — antes, ele
+ * era criado só quando a mensagem chegava e acabava mudo.
+ */
 let audioCtx = null;
-function playSound() {
+let lastSound = 0;
+
+function unlockAudio() {
   try {
     audioCtx ||= new (window.AudioContext || window.webkitAudioContext)();
-    const t = audioCtx.currentTime;
-    [880, 1175].forEach((freq, i) => {
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch {
+    /* áudio indisponível */
+  }
+}
+['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, unlockAudio, { passive: true }));
+
+function playSound({ force = false } = {}) {
+  if (!force && getPrefs().sound === false) return;
+  const now = Date.now();
+  if (!force && now - lastSound < 1500) return; // várias mensagens seguidas: um som só
+  lastSound = now;
+  try {
+    unlockAudio();
+    const t = audioCtx.currentTime + 0.01;
+    // Três notas curtas e suaves (tipo "plim-plim")
+    [
+      [988, 0],
+      [1319, 0.1],
+      [1760, 0.2],
+    ].forEach(([freq, at]) => {
       const osc = audioCtx.createOscillator();
       const gain = audioCtx.createGain();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.value = freq;
-      gain.gain.setValueAtTime(0.0001, t + i * 0.11);
-      gain.gain.exponentialRampToValueAtTime(0.12, t + i * 0.11 + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, t + i * 0.11 + 0.18);
+      gain.gain.setValueAtTime(0.0001, t + at);
+      gain.gain.exponentialRampToValueAtTime(0.28, t + at + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + at + 0.32);
       osc.connect(gain).connect(audioCtx.destination);
-      osc.start(t + i * 0.11);
-      osc.stop(t + i * 0.11 + 0.2);
+      osc.start(t + at);
+      osc.stop(t + at + 0.35);
     });
   } catch {
     /* áudio indisponível */
@@ -1734,6 +1760,18 @@ function bindApp() {
     const perm = 'Notification' in window ? Notification.permission : 'unsupported';
     if (perm === 'granted') items.push({ label: 'Notificações da área de trabalho ativas' });
     else items.push({ text: 'Ativar notificações da área de trabalho', icon: 'bell', action: enableNotifications });
+    const soundOn = getPrefs().sound !== false;
+    items.push({
+      text: 'Som das notificações',
+      icon: soundOn ? 'bell' : 'bellOff',
+      checked: soundOn,
+      action: () => {
+        setPrefs({ sound: !soundOn });
+        if (!soundOn) playSound({ force: true }); // amostra do som ao ligar
+        toast(soundOn ? 'Som das notificações desligado.' : 'Som das notificações ligado.');
+      },
+    });
+    items.push({ text: 'Testar o som', icon: 'bell', action: () => playSound({ force: true }) });
     openMenu(e.currentTarget, items);
   });
 

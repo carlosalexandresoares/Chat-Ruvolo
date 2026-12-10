@@ -16,7 +16,7 @@ export const WALLPAPERS = [
   { id: 'graphite', name: 'Grafite', light: '#c9d0d2', dark: '#090b0c' },
 ];
 
-const DEFAULTS = { theme: 'auto', wallpaper: 'classic', doodles: true };
+const DEFAULTS = { theme: 'auto', wallpaper: 'classic', doodles: true, sound: true };
 
 export function getPrefs() {
   try {
