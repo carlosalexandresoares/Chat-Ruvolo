@@ -730,7 +730,7 @@ function messageHtml(m, { first, last, isGroup }) {
     const url = a.localUrl || a.url;
     const isImage = /^image\/(png|jpe?g|gif|webp|bmp)$/.test(a.mime || '');
     if (isImage && url) {
-      content = `<a class="msg-img" href="${U.esc(url)}" target="_blank" rel="noopener"><img src="${U.esc(url)}" alt="${U.esc(a.name)}" loading="lazy"></a>`;
+      content = `<a class="msg-img" href="${U.esc(url)}" data-view><img src="${U.esc(url)}" alt="${U.esc(a.name)}" loading="lazy"></a>`;
     } else {
       const nameHtml = a.url
         ? `<a href="${U.esc(a.url)}" target="_blank" rel="noopener"><strong>${U.esc(a.name)}</strong></a>`
@@ -1220,6 +1220,155 @@ function download(a) {
   document.body.append(link);
   link.click();
   link.remove();
+}
+
+/* ==========================================================================
+ * Visualizador de imagens em tela cheia (estilo WhatsApp)
+ * ======================================================================== */
+const IMAGE_MIME = /^image\/(png|jpe?g|gif|webp|bmp)$/;
+const imageUrl = (m) => m.attachment?.localUrl || m.attachment?.url || '';
+
+function openViewer(msgId) {
+  closeMenu();
+  const list = (state.messages.get(state.activeId) || []).filter(
+    (m) => !m.deleted && m.attachment && IMAGE_MIME.test(m.attachment.mime || '') && imageUrl(m),
+  );
+  let index = list.findIndex((m) => String(m.id) === String(msgId) || String(m.clientId) === String(msgId));
+  if (index < 0) return;
+
+  const root = document.createElement('div');
+  root.className = 'viewer';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', 'Visualizar imagem');
+  root.innerHTML = `
+    <header class="viewer-bar">
+      <div class="viewer-who"></div>
+      <span class="viewer-count"></span>
+      <a class="icon-btn" data-v="download" title="Baixar" aria-label="Baixar imagem">${icons.download}</a>
+      <button class="icon-btn" data-v="close" title="Fechar (Esc)" aria-label="Fechar">${icons.x}</button>
+    </header>
+    <div class="viewer-stage">
+      <button class="viewer-nav prev" data-v="prev" aria-label="Imagem anterior">${icons.chevronLeft}</button>
+      <img class="viewer-img" alt="" draggable="false">
+      <button class="viewer-nav next" data-v="next" aria-label="Próxima imagem">${icons.chevronRight}</button>
+    </div>
+    <div class="viewer-caption"></div>
+    <div class="viewer-thumbs"></div>`;
+
+  const img = $('.viewer-img', root);
+  const thumbs = $('.viewer-thumbs', root);
+  thumbs.innerHTML = list
+    .map((m, i) => `<button data-i="${i}" aria-label="Imagem ${i + 1}"><img src="${U.esc(imageUrl(m))}" alt="" loading="lazy"></button>`)
+    .join('');
+  if (list.length < 2) thumbs.classList.add('hidden');
+
+  const setZoom = (on, x = 50, y = 50) => {
+    img.classList.toggle('zoomed', on);
+    img.style.transformOrigin = `${x}% ${y}%`;
+  };
+
+  const show = (i) => {
+    index = (i + list.length) % list.length;
+    const m = list[index];
+    const a = m.attachment;
+    setZoom(false);
+    img.src = imageUrl(m);
+    img.alt = a.name || 'Imagem';
+    const who = m.senderId === state.me.id ? 'Você' : m.senderName || 'Usuário';
+    $('.viewer-who', root).innerHTML =
+      avatarHtml({ name: m.senderId === state.me.id ? state.me.name : m.senderName, color: m.senderId === state.me.id ? state.me.color : m.senderColor, size: 36 }) +
+      `<div><strong>${U.esc(who)}</strong><span>${U.esc(U.dayLabel(m.createdAt))} às ${U.esc(U.time(m.createdAt))}</span></div>`;
+    $('.viewer-count', root).textContent = list.length > 1 ? `${index + 1} de ${list.length}` : '';
+    const dl = $('[data-v=download]', root);
+    if (a.url) {
+      dl.href = `${a.url}?download=1`;
+      dl.setAttribute('download', a.name || '');
+      dl.classList.remove('hidden');
+    } else dl.classList.add('hidden');
+    $('.viewer-caption', root).textContent = m.body || '';
+    $('.viewer-caption', root).classList.toggle('hidden', !m.body);
+    root.classList.toggle('single', list.length < 2);
+    thumbs.querySelectorAll('button').forEach((b, j) => b.classList.toggle('on', j === index));
+    thumbs.children[index]?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  };
+
+  let closed = false;
+  const close = (fromHistory = false) => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('popstate', onPop);
+    root.classList.add('closing');
+    setTimeout(() => root.remove(), 160);
+    if (!fromHistory && history.state?.viewer) history.back();
+  };
+  const onPop = () => close(true);
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') show(index - 1);
+    else if (e.key === 'ArrowRight') show(index + 1);
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+
+  root.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-v], [data-i]');
+    if (t?.dataset.i) return show(Number(t.dataset.i));
+    const act = t?.dataset.v;
+    if (act === 'close') return close();
+    if (act === 'prev') return show(index - 1);
+    if (act === 'next') return show(index + 1);
+    if (act === 'download') return;
+    if (e.target === img) {
+      if (swiped) return;
+      const r = img.getBoundingClientRect();
+      return setZoom(!img.classList.contains('zoomed'), ((e.clientX - r.left) / r.width) * 100, ((e.clientY - r.top) / r.height) * 100);
+    }
+    // Clique fora da imagem fecha
+    if (e.target.closest('.viewer-stage') || e.target === root) close();
+  });
+
+  // Gestos: arrastar para os lados troca de imagem, para baixo fecha
+  let start = null;
+  let swiped = false;
+  const stage = $('.viewer-stage', root);
+  stage.addEventListener('pointerdown', (e) => {
+    swiped = false;
+    if (img.classList.contains('zoomed') || e.target.closest('button')) return;
+    start = { x: e.clientX, y: e.clientY };
+  });
+  stage.addEventListener('pointermove', (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    if (Math.abs(dx) > 8 || Math.abs(dy) > 8) swiped = true;
+    img.style.transition = 'none';
+    img.style.transform = Math.abs(dx) > Math.abs(dy) ? `translateX(${dx}px)` : `translateY(${Math.max(0, dy)}px)`;
+    root.style.setProperty('--fade', Math.abs(dy) > Math.abs(dx) ? String(Math.max(0.3, 1 - Math.max(0, dy) / 400)) : '1');
+  });
+  const endSwipe = (e) => {
+    if (!start) return;
+    const dx = e.clientX - start.x;
+    const dy = e.clientY - start.y;
+    start = null;
+    img.style.transition = '';
+    img.style.transform = '';
+    root.style.removeProperty('--fade');
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) && list.length > 1) show(index + (dx < 0 ? 1 : -1));
+    else if (dy > 110 && dy > Math.abs(dx)) close();
+  };
+  stage.addEventListener('pointerup', endSwipe);
+  stage.addEventListener('pointercancel', endSwipe);
+
+  window.addEventListener('keydown', onKey, true);
+  // No celular, o botão "voltar" fecha a imagem em vez de sair da conversa
+  history.pushState({ ...(history.state || {}), viewer: true }, '');
+  window.addEventListener('popstate', onPop);
+  document.body.append(root);
+  show(index);
+  $('[data-v=close]', root).focus();
 }
 
 async function setPinned(m, pinned) {
@@ -2224,6 +2373,11 @@ function bindApp() {
   const box = $('#messages');
   box.addEventListener('scroll', () => loadOlder());
   box.addEventListener('click', (e) => {
+    const view = e.target.closest('[data-view]');
+    if (view) {
+      e.preventDefault();
+      return openViewer(view.closest('.msg').dataset.id);
+    }
     const menuBtn = e.target.closest('[data-menu]');
     if (menuBtn) return openMessageMenu(menuBtn.closest('.msg'));
     const rx = e.target.closest('[data-react]');
