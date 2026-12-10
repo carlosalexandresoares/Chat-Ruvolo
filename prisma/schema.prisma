@@ -58,6 +58,9 @@ model User {
   messages             Message[]
   attachments          Attachment[]
   createdConversations Conversation[]
+  reactions            MessageReaction[]
+  starred              StarredMessage[]
+  reports              MessageReport[]      @relation("ReportsMade")
 
   @@index([active, name])
   @@map("users")
@@ -105,14 +108,24 @@ model Message {
   body           String       @default("")
   attachmentId   Int?
   replyToId      Int?
+  forwarded      Boolean      @default(false)
+  /// Mensagem fixada no topo da conversa (até 3 por conversa)
+  pinnedAt       DateTime?
+  pinnedById     Int?
+  /// "Apagada para todos": o conteúdo é removido e fica só o aviso
+  deletedAt      DateTime?
   createdAt      DateTime     @default(now())
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User?        @relation(fields: [senderId], references: [id], onDelete: SetNull)
   attachment     Attachment?  @relation(fields: [attachmentId], references: [id], onDelete: SetNull)
   replyTo        Message?     @relation("Replies", fields: [replyToId], references: [id], onDelete: SetNull)
   replies        Message[]    @relation("Replies")
+  reactions      MessageReaction[]
+  stars          StarredMessage[]
+  reports        MessageReport[]
 
   @@index([conversationId, id])
+  @@index([conversationId, pinnedAt])
   @@index([attachmentId])
   @@index([replyToId])
   @@map("messages")
@@ -141,4 +154,51 @@ model AttachmentBlob {
   attachment   Attachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
 
   @@map("attachment_blobs")
+}
+
+/// Reação com emoji (uma por pessoa em cada mensagem, como no WhatsApp)
+model MessageReaction {
+  messageId Int
+  userId    Int
+  emoji     String   @db.VarChar(16)
+  createdAt DateTime @default(now())
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([messageId, userId])
+  @@map("message_reactions")
+}
+
+/// Mensagens marcadas como favoritas (individual de cada usuário)
+model StarredMessage {
+  userId    Int
+  messageId Int
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@id([userId, messageId])
+  @@index([userId, createdAt])
+  @@map("starred_messages")
+}
+
+/// Denúncia de mensagem, analisada pelos administradores
+model MessageReport {
+  id           Int       @id @default(autoincrement())
+  messageId    Int?
+  reporterId   Int?
+  reason       String    @db.VarChar(300)
+  /// Cópia do conteúdo no momento da denúncia (continua visível mesmo se a mensagem for apagada)
+  snapshot     String
+  senderName   String    @db.VarChar(80)
+  conversation String    @db.VarChar(120)
+  createdAt    DateTime  @default(now())
+  resolvedAt   DateTime?
+  resolvedById Int?
+  resolution   String?   @db.VarChar(20)
+  message      Message?  @relation(fields: [messageId], references: [id], onDelete: SetNull)
+  reporter     User?     @relation("ReportsMade", fields: [reporterId], references: [id], onDelete: SetNull)
+
+  @@index([resolvedAt, createdAt])
+  @@map("message_reports")
 }

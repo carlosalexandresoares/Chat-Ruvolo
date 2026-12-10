@@ -5,7 +5,9 @@
 let ctx = null; // { state, api, icons, U, openModal, openMenu, confirmDialog, toast, avatarHtml, startChat }
 let root = null;
 let users = [];
-const view = { query: '', filter: 'all' };
+const view = { query: '', filter: 'all', tab: 'users' };
+let reports = [];
+let openReports = 0;
 
 const $ = (sel, el = root) => el.querySelector(sel);
 
@@ -15,7 +17,83 @@ export async function openAdmin(tools) {
   root.classList.remove('hidden');
   document.addEventListener('keydown', onKey);
   render();
-  await load();
+  await Promise.all([load(), loadReportCount()]);
+}
+
+async function loadReportCount() {
+  try {
+    adminReportsChanged((await ctx.api.get('/api/admin/reports/count')).open);
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Atualiza o contador de denúncias abertas (chamado também pelo tempo real). */
+export function adminReportsChanged(open) {
+  openReports = open;
+  const badge = root?.querySelector('[data-count]');
+  if (badge) {
+    badge.textContent = open;
+    badge.classList.toggle('hidden', !open);
+  }
+  if (root && !root.classList.contains('hidden') && view.tab === 'reports') loadReports();
+}
+
+async function loadReports() {
+  try {
+    reports = await ctx.api.get('/api/admin/reports');
+    renderReports();
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  }
+}
+
+function setTab(tab) {
+  view.tab = tab;
+  root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  root.querySelectorAll('[data-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== tab));
+  if (tab === 'reports') loadReports();
+}
+
+function renderReports() {
+  const { U } = ctx;
+  const list = root.querySelector('.report-list');
+  if (!reports.length) {
+    list.innerHTML = '<div class="admin-empty">Nenhuma denúncia recebida. 🎉</div>';
+    return;
+  }
+  const date = (iso) => new Date(iso).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  const outcome = { deleted: 'Mensagem apagada', dismissed: 'Arquivada sem alterações' };
+  list.innerHTML = reports
+    .map(
+      (r) => `<article class="report ${r.resolvedAt ? 'done' : ''}">
+        <div class="report-head"><span><strong>${U.esc(r.reporter)}</strong> denunciou uma mensagem de <strong>${U.esc(r.senderName)}</strong></span>
+          <span>${date(r.createdAt)}</span></div>
+        <div class="report-msg"><small>${U.esc(r.conversation)}</small>${U.esc(r.snapshot || '(sem texto)')}</div>
+        <div class="report-reason"><strong>Motivo:</strong> ${U.esc(r.reason)}</div>
+        ${
+          r.resolvedAt
+            ? `<div class="report-head"><span>✓ ${U.esc(outcome[r.resolution] || 'Resolvida')} em ${date(r.resolvedAt)}</span></div>`
+            : `<div class="report-actions">
+                <button class="btn ghost btn-sm" data-resolve="${r.id}" data-action="dismiss">Arquivar sem alterações</button>
+                ${r.messageDeleted ? '<span class="hint">A mensagem já foi apagada</span>' : `<button class="btn danger btn-sm" data-resolve="${r.id}" data-action="delete">Apagar a mensagem para todos</button>`}
+              </div>`
+        }
+      </article>`,
+    )
+    .join('');
+}
+
+async function resolveReport(id, action) {
+  if (action === 'delete' && !(await ctx.confirmDialog('Apagar esta mensagem para todos os participantes da conversa?', 'Apagar', true))) return;
+  try {
+    reports = await ctx.api.post(`/api/admin/reports/${id}/resolve`, { action });
+    renderReports();
+    adminReportsChanged(reports.filter((r) => !r.resolvedAt).length);
+    ctx.toast(action === 'delete' ? 'Mensagem apagada e denúncia resolvida.' : 'Denúncia arquivada.');
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  }
 }
 
 function closeAdmin() {
@@ -59,6 +137,12 @@ function build() {
       <button class="btn primary" data-act="new">${icons.userPlus}<span>Novo usuário</span></button>
     </header>
     <div class="admin-body"><div class="admin-inner">
+      <nav class="admin-tabs">
+        <button data-tab="users" class="active">${icons.users}Usuários</button>
+        <button data-tab="reports">${icons.flag}Denúncias <span class="badge hidden" data-count></span></button>
+      </nav>
+      <div class="report-list hidden" data-pane="reports"></div>
+      <div data-pane="users" style="display:contents">
       <div class="admin-stats"></div>
       <div class="admin-tools">
         <div class="search">${icons.search}<input type="search" data-search placeholder="Buscar por nome, e-mail ou setor" autocomplete="off" aria-label="Buscar usuários"></div>
@@ -78,10 +162,15 @@ function build() {
           <tbody></tbody>
         </table>
       </div>
+      </div>
     </div></div>`;
   document.body.append(root);
 
   root.addEventListener('click', (e) => {
+    const tab = e.target.closest('[data-tab]');
+    if (tab) return setTab(tab.dataset.tab);
+    const resolve = e.target.closest('[data-resolve]');
+    if (resolve) return resolveReport(Number(resolve.dataset.resolve), resolve.dataset.action);
     const act = e.target.closest('[data-act]');
     const chip = e.target.closest('[data-filter]');
     if (chip) {

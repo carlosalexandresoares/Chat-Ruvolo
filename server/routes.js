@@ -73,9 +73,10 @@ async function publishMessage(message, clientId = null) {
 }
 
 async function conversationDetail(cid, uid) {
-  const [summary, members] = await Promise.all([chat.getSummary(cid, uid), chat.getMembers(cid)]);
+  const [summary, members, pinned] = await Promise.all([chat.getSummary(cid, uid), chat.getMembers(cid), chat.listPinned(cid)]);
   return {
     ...summary,
+    pinned,
     members: members.map((m) => ({
       ...toPublic(m.user),
       memberRole: m.memberRole,
@@ -254,6 +255,109 @@ api.post('/conversations/:id/messages', async (req, res) => {
   const message = await chat.createMessage({ conversationId: cid, senderId: req.user.id, body, replyToId });
   await publishMessage(message, str(req.body?.clientId, 64) || null);
   res.status(201).json(message);
+});
+
+/* ----- Ações sobre mensagens ----- */
+async function requireMessage(req, { allowDeleted = false } = {}) {
+  const message = await chat.getRawMessage(Number(req.params.id));
+  if (!message || !(await chat.getMembership(message.conversationId, req.user.id))) fail(404, 'Mensagem não encontrada.');
+  if (message.type === 'SYSTEM') fail(400, 'Esta ação não está disponível para avisos do sistema.');
+  if (message.deletedAt && !allowDeleted) fail(400, 'Esta mensagem foi apagada.');
+  return message;
+}
+
+async function publishUpdate(messageId) {
+  const message = await chat.getMessage(messageId);
+  emitToUsers(await chat.memberIds(message.conversationId), 'message:updated', { message });
+  return message;
+}
+
+async function publishPins(conversationId) {
+  const pinned = await chat.listPinned(conversationId);
+  emitToUsers(await chat.memberIds(conversationId), 'pins:updated', { conversationId, pinned });
+  return pinned;
+}
+
+// Emoji: precisa ter um pictograma (ou bandeira) e nenhuma letra/número, até 16 caracteres
+const validEmoji = (e) =>
+  typeof e === 'string' && [...e].length <= 16 && /\p{Extended_Pictographic}|[\u{1F1E6}-\u{1F1FF}]/u.test(e) && !/[\p{L}\p{N}\s<>]/u.test(e);
+
+api.put('/messages/:id/reaction', async (req, res) => {
+  const message = await requireMessage(req);
+  const emoji = typeof req.body?.emoji === 'string' ? req.body.emoji.trim() : '';
+  if (emoji && !validEmoji(emoji)) fail(400, 'Reação inválida.');
+  await chat.setReaction(message.id, req.user.id, emoji);
+  res.json(await publishUpdate(message.id));
+});
+
+api.put('/messages/:id/pin', async (req, res) => {
+  const message = await requireMessage(req);
+  const pinned = Boolean(req.body?.pinned);
+  if (pinned === Boolean(message.pinnedAt)) return res.json(await chat.listPinned(message.conversationId));
+  await chat.setPinned(message, req.user.id, pinned);
+  await publishMessage(await chat.systemMessage(message.conversationId, `${req.user.name} ${pinned ? 'fixou' : 'desafixou'} uma mensagem`));
+  await publishUpdate(message.id);
+  res.json(await publishPins(message.conversationId));
+});
+
+api.put('/messages/:id/star', async (req, res) => {
+  const message = await requireMessage(req);
+  const starred = Boolean(req.body?.starred);
+  await chat.setStarred(message.id, req.user.id, starred);
+  emitToUser(req.user.id, 'star:updated', { messageId: message.id, starred }); // sincroniza outros dispositivos
+  res.json({ messageId: message.id, starred });
+});
+
+api.get('/starred', async (req, res) => res.json(await chat.listStarred(req.user.id)));
+
+api.post('/messages/:id/forward', async (req, res) => {
+  const message = await requireMessage(req);
+  if (message.type === 'CALL') fail(400, 'Chamadas de vídeo não podem ser encaminhadas.');
+  const targets = ids(req.body?.conversationIds).slice(0, 10);
+  if (!targets.length) fail(400, 'Escolha pelo menos uma conversa.');
+  for (const cid of targets) if (!(await chat.getMembership(cid, req.user.id))) fail(404, 'Conversa não encontrada.');
+  const sent = [];
+  for (const cid of targets) {
+    const copy = await chat.createMessage({
+      conversationId: cid,
+      senderId: req.user.id,
+      type: message.type.toLowerCase(),
+      body: message.body,
+      attachmentId: message.attachmentId,
+      forwarded: true,
+    });
+    await publishMessage(copy);
+    sent.push(copy);
+  }
+  res.status(201).json(sent);
+});
+
+api.delete('/messages/:id', async (req, res) => {
+  const message = await requireMessage(req);
+  if (message.senderId !== req.user.id && req.user.role !== 'ADMIN') fail(403, 'Você só pode apagar as suas próprias mensagens.');
+  const wasPinned = Boolean(message.pinnedAt);
+  await chat.deleteMessage(message.id);
+  const updated = await publishUpdate(message.id);
+  if (wasPinned) await publishPins(message.conversationId);
+  res.json(updated);
+});
+
+api.post('/messages/:id/report', async (req, res) => {
+  const message = await requireMessage(req);
+  if (message.senderId === req.user.id) fail(400, 'Você não pode denunciar a sua própria mensagem.');
+  const reason = str(req.body?.reason, 300);
+  if (reason.length < 3) fail(400, 'Conte rapidamente o motivo da denúncia.');
+  const sender = message.senderId ? await chat.getUser(message.senderId) : null;
+  await chat.createReport({
+    message,
+    reporterId: req.user.id,
+    reason,
+    senderName: sender?.name || 'Usuário removido',
+    conversationTitle: await chat.conversationTitle(message.conversationId),
+  });
+  const admins = (await chat.listUsers()).filter((u) => u.role === 'ADMIN' && u.active).map((u) => u.id);
+  emitToUsers(admins, 'reports:new', { open: await chat.countOpenReports() });
+  res.status(201).json({ ok: true });
 });
 
 /* ----- Arquivos ----- */

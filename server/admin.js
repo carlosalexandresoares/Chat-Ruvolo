@@ -3,7 +3,7 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import * as chat from './chat.js';
-import { broadcast, disconnectUser, isOnline, emitToUser } from './realtime.js';
+import { broadcast, disconnectUser, isOnline, emitToUser, emitToUsers } from './realtime.js';
 
 /**
  * Painel do administrador: gestão de contas e exportação de conversas.
@@ -171,6 +171,29 @@ adminRouter.delete('/users/:id', async (req, res) => {
 });
 
 /* ----------------------------------------------------------------------------
+ * Denúncias de mensagens
+ * ------------------------------------------------------------------------- */
+adminRouter.get('/reports', async (req, res) => res.json(await chat.listReports()));
+adminRouter.get('/reports/count', async (req, res) => res.json({ open: await chat.countOpenReports() }));
+
+/** action: "dismiss" (arquivar sem mudanças) ou "delete" (apagar a mensagem para todos). */
+adminRouter.post('/reports/:id/resolve', async (req, res) => {
+  const id = Number(req.params.id);
+  const action = req.body?.action === 'delete' ? 'deleted' : 'dismissed';
+  const report = (await chat.listReports()).find((r) => r.id === id);
+  if (!report) fail(404, 'Denúncia não encontrada.');
+  if (action === 'deleted' && report.messageId && !report.messageDeleted) {
+    const message = await chat.deleteMessage(report.messageId);
+    emitToUsers(await chat.memberIds(message.conversationId), 'message:updated', { message });
+    const pinned = await chat.listPinned(message.conversationId);
+    emitToUsers(await chat.memberIds(message.conversationId), 'pins:updated', { conversationId: message.conversationId, pinned });
+  }
+  await chat.resolveReport(id, req.user.id, action);
+  console.log(`[admin] ${req.user.email} resolveu a denúncia #${id} (${action})`);
+  res.json(await chat.listReports());
+});
+
+/* ----------------------------------------------------------------------------
  * Exportação de conversas
  * ------------------------------------------------------------------------- */
 adminRouter.get('/users/:id/conversations', async (req, res) => {
@@ -183,6 +206,7 @@ const dateFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: TZ, day: '2-digit',
 const timeFmt = new Intl.DateTimeFormat('pt-BR', { timeZone: TZ, hour: '2-digit', minute: '2-digit' });
 
 function describe(m) {
+  if (m.deletedAt) return '[mensagem apagada]';
   if (m.type === 'SYSTEM') return m.body;
   if (m.type === 'CALL') return `[chamada de vídeo] ${m.body}`;
   if (m.attachment) return `[arquivo: ${m.attachment.name}]${m.body ? ` ${m.body}` : ''}`;
@@ -222,6 +246,7 @@ function exportTxt(user, convs, byConv, range) {
         lines.push(`[${timeFmt.format(m.createdAt)}] * ${m.body}`);
         continue;
       }
+      if (m.forwarded) lines.push('    ↪ encaminhada');
       if (m.replyTo) lines.push(`    ↪ em resposta a ${replySnippet(m)}`);
       lines.push(`[${timeFmt.format(m.createdAt)}] ${m.sender?.name || 'Usuário removido'}: ${describe(m)}`);
     }
@@ -241,7 +266,7 @@ function exportCsv(convs, byConv) {
           dateFmt.format(m.createdAt),
           timeFmt.format(m.createdAt),
           m.type === 'SYSTEM' ? 'Sistema' : m.sender?.name || 'Usuário removido',
-          m.type === 'CALL' ? `[chamada de vídeo] ${m.body}` : m.body,
+          m.deletedAt ? '[mensagem apagada]' : m.type === 'CALL' ? `[chamada de vídeo] ${m.body}` : m.body,
           m.attachment?.name || '',
           replySnippet(m),
         ]

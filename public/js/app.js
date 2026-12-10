@@ -2,7 +2,7 @@ import { api } from './api.js';
 import { icons } from './icons.js';
 import * as U from './utils.js';
 import { getPrefs, setPrefs, applyPrefs, isDark, WALLPAPERS, wallpaperColor, doodleUrl } from './prefs.js';
-import { openAdmin, adminRefresh } from './admin.js';
+import { openAdmin, adminRefresh, adminReportsChanged } from './admin.js';
 
 /* ==========================================================================
  * Estado
@@ -33,7 +33,13 @@ const state = {
   msgQuery: '',
   loadingMore: false,
   reply: null, // mensagem sendo respondida na conversa ativa
+  starred: new Set(), // ids das mensagens favoritas
+  pins: new Map(), // conversationId -> mensagens fixadas (mais recente primeiro)
+  pinIndex: 0,
 };
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const MORE_REACTIONS = '👍 ❤️ 😂 😮 😢 🙏 👏 🙌 🎉 🔥 💯 ✅ 👀 🤝 💪 😍 🥰 😘 😁 🤣 😅 😉 😎 🤔 🙄 😬 😴 😡 😭 🥲 😱 🤯 🥳 👌 ✌️ 🤞 👋 🙋 💡 ⭐ 💚 💙 ☕ 🍷 🥂 🍻 🚀 ⚠️ ❌'.split(' ');
 
 let socket = null;
 let connectedOnce = false;
@@ -109,6 +115,7 @@ async function startApp(user) {
   if (!state.config.maxUploadMb) state.config = (await api.get('/api/auth/me')).config;
   setUsers(users);
   state.convs = new Map(convs.map((c) => [c.id, c]));
+  loadStarred();
 
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
@@ -152,6 +159,51 @@ function connectSocket() {
   socket.on('conversation:upsert', onConversationUpsert);
   socket.on('conversation:removed', onConversationRemoved);
   socket.on('user:deleted', onUserDeleted);
+  socket.on('message:updated', onMessageUpdated);
+  socket.on('pins:updated', onPinsUpdated);
+  socket.on('star:updated', ({ messageId, starred }) => {
+    if (starred) state.starred.add(messageId);
+    else state.starred.delete(messageId);
+    renderMessages();
+  });
+  socket.on('reports:new', ({ open }) => {
+    adminReportsChanged(open);
+    toast('Nova denúncia de mensagem recebida no painel do administrador.');
+  });
+}
+
+async function loadStarred() {
+  try {
+    state.starred = new Set((await api.get('/api/starred')).map((m) => m.id));
+    renderMessages();
+  } catch {
+    /* não essencial */
+  }
+}
+
+/** Reação, apagar, fixar… — a mensagem chega inteira e substitui a versão local. */
+function onMessageUpdated({ message: m }) {
+  const list = state.messages.get(m.conversationId);
+  const i = list ? list.findIndex((x) => x.id === m.id) : -1;
+  if (i >= 0) {
+    const prev = list[i];
+    list[i] = { ...m, clientId: prev.clientId, attachment: m.attachment && prev.attachment?.localUrl ? { ...m.attachment, localUrl: prev.attachment.localUrl } : m.attachment };
+  }
+  if (state.reply?.id === m.id && m.deleted) cancelReply();
+  const c = state.convs.get(m.conversationId);
+  if (c?.lastMessage?.id === m.id) {
+    c.lastMessage = m;
+    renderList();
+  }
+  if (m.conversationId === state.activeId) renderMessages();
+}
+
+function onPinsUpdated({ conversationId, pinned }) {
+  state.pins.set(conversationId, pinned);
+  if (conversationId === state.activeId) {
+    state.pinIndex = 0;
+    renderPinned();
+  }
 }
 
 /** Após reconectar, recarrega o que pode ter sido perdido. */
@@ -375,6 +427,8 @@ async function openConversation(id) {
   const box = $('#messages');
   box.replaceChildren();
   delete box.dataset.conv;
+  state.pinIndex = 0;
+  renderPinned();
   $('#msg-search').classList.add('hidden');
   $('#msg-search-input').value = '';
   $('#info-panel').classList.add('hidden');
@@ -435,8 +489,10 @@ function saveDraft() {
 async function loadDetail(id) {
   try {
     const detail = await api.get(`/api/conversations/${id}`);
-    const { members, ...summary } = detail;
+    const { members, pinned, ...summary } = detail;
     state.details.set(id, { members: new Map(members.map((m) => [m.id, m])) });
+    state.pins.set(id, pinned || []);
+    if (id === state.activeId) renderPinned();
     const prev = state.convs.get(id);
     state.convs.set(id, { ...prev, ...summary, lastMessage: prev?.lastMessage?.pending ? prev.lastMessage : summary.lastMessage });
     for (const m of members) {
@@ -470,6 +526,7 @@ function previewText(c) {
   if (!m) return c.type === 'group' ? 'Grupo criado' : 'Nova conversa';
   let text;
   if (m.type === 'system') return m.body;
+  if (m.deleted) return m.senderId === state.me.id ? '🚫 Você apagou esta mensagem' : '🚫 Mensagem apagada';
   if (m.type === 'call') text = '📹 Chamada de vídeo';
   else if (m.type === 'file') text = `${m.attachment?.mime?.startsWith('image/') ? '📷' : '📎'} ${m.body || m.attachment?.name || 'Arquivo'}`;
   else text = m.body;
@@ -632,6 +689,7 @@ function snippetOf(m) {
 }
 
 function quoteHtml(r) {
+  if (r.deleted) return `<div class="quote gone" data-jump="${r.id}"><span>🚫 Mensagem apagada</span></div>`;
   const mineQuote = r.senderId === state.me.id;
   const name = mineQuote ? 'Você' : r.senderName || 'Usuário removido';
   const color = mineQuote ? 'var(--primary)' : r.senderColor || 'var(--primary)';
@@ -649,7 +707,7 @@ const replyFrom = (m) => ({
   attachment: m.attachment ? { name: m.attachment.name, mime: m.attachment.mime } : null,
 });
 
-const canReply = (m) => m && typeof m.id === 'number' && m.type !== 'system';
+const canReply = (m) => m && typeof m.id === 'number' && m.type !== 'system' && !m.deleted;
 
 function messageHtml(m, { first, last, isGroup }) {
   const mine = m.senderId === state.me.id;
@@ -684,10 +742,24 @@ function messageHtml(m, { first, last, isGroup }) {
     if (m.uploading) content += `<div class="progress"><span style="width:${Math.round((m.progress || 0) * 100)}%"></span></div>`;
   }
   if (m.body && m.type !== 'call') content += `<div class="msg-text">${highlight(m.body, state.msgQuery)}</div>`;
+  if (m.deleted) content = `<div class="msg-deleted">${icons.ban}${mine ? 'Você apagou esta mensagem' : 'Esta mensagem foi apagada'}</div>`;
 
   let quote = '';
-  if (m.replyTo) quote = quoteHtml(m.replyTo);
+  if (m.deleted) quote = '';
+  else if (m.replyTo) quote = quoteHtml(m.replyTo);
   else if (m.replyToId) quote = `<div class="quote gone"><span>Mensagem original indisponível</span></div>`;
+  if (m.forwarded && !m.deleted) quote = `<div class="fwd">${icons.forward}Encaminhada</div>` + quote;
+
+  const reactions = !m.deleted && m.reactions?.length
+    ? `<div class="reactions">${m.reactions
+        .map((g) => {
+          const names = g.userIds.map((id) => (id === state.me.id ? 'Você' : state.users.get(id)?.name || 'Usuário')).join(', ');
+          return `<button class="rx ${g.userIds.includes(state.me.id) ? 'mine' : ''}" data-react="${U.esc(g.emoji)}" title="${U.esc(names)}">${U.esc(g.emoji)}${g.userIds.length > 1 ? `<small>${g.userIds.length}</small>` : ''}</button>`;
+        })
+        .join('')}</div>`
+    : '';
+  const flags = `${m.pinnedAt && !m.deleted ? `<span class="meta-ic" title="Fixada">${icons.pin}</span>` : ''}${state.starred.has(m.id) && !m.deleted ? `<span class="meta-ic" title="Favorita">${icons.star}</span>` : ''}`;
+  const menuBtn = typeof m.id === 'number' && !m.deleted ? `<button class="msg-menu-btn" data-menu title="Mais opções" aria-label="Opções da mensagem">${icons.chevronDown}</button>` : '';
 
   const error = m.failed ? `<span class="msg-error">Não enviada • toque para tentar de novo</span>` : '';
   // O ícone de status é preenchido depois (updateTicks), para que uma mudança de
@@ -695,8 +767,9 @@ function messageHtml(m, { first, last, isGroup }) {
   const tick = mine ? `<span class="tick"></span>` : '';
   const reply = canReply(m) ? `<button class="reply-btn" data-reply title="Responder" aria-label="Responder">${icons.reply}</button>` : '';
 
-  return `<div class="${classes}" data-id="${U.esc(m.id)}"><span class="swipe-ic">${icons.reply}</span>${avatar}
-    <div class="bubble">${sender}${quote}${content}<div class="msg-meta">${error}<span>${U.time(m.createdAt)}</span>${tick}</div></div>${reply}
+  const extra = [reactions && 'has-rx', m.deleted && 'deleted'].filter(Boolean).join(' ');
+  return `<div class="${classes} ${extra}" data-id="${U.esc(m.id)}"><span class="swipe-ic">${icons.reply}</span>${avatar}
+    <div class="bubble">${menuBtn}${sender}${quote}${content}<div class="msg-meta">${error}${flags}<span>${U.time(m.createdAt)}</span>${tick}</div>${reactions}</div>${reply}
   </div>`;
 }
 
@@ -1069,6 +1142,316 @@ function bindSwipeToReply(box) {
   }, true);
 }
 
+/* ==========================================================================
+ * Menu da mensagem: reações, copiar, baixar, encaminhar, fixar, favoritar,
+ * denunciar e apagar
+ * ======================================================================== */
+const findMessage = (id) => (state.messages.get(state.activeId) || []).find((x) => x.id === id);
+
+function openMessageMenu(el, point = null) {
+  const m = findMessage(Number(el.dataset.id));
+  if (!m || typeof m.id !== 'number' || m.deleted || m.type === 'system') return;
+  const mine = m.senderId === state.me.id;
+  const myReaction = m.reactions?.find((g) => g.userIds.includes(state.me.id))?.emoji;
+
+  const header = document.createElement('div');
+  header.className = 'rx-bar';
+  const renderQuick = () => {
+    header.innerHTML =
+      QUICK_REACTIONS.map((e) => `<button type="button" data-pick="${e}" class="${e === myReaction ? 'on' : ''}" aria-label="Reagir com ${e}">${e}</button>`).join('') +
+      `<button type="button" data-more class="rx-more" title="Mais reações" aria-label="Mais reações">${icons.plus}</button>`;
+  };
+  const renderAll = () => {
+    header.classList.add('all');
+    header.innerHTML = MORE_REACTIONS.map((e) => `<button type="button" data-pick="${e}" class="${e === myReaction ? 'on' : ''}">${e}</button>`).join('');
+  };
+  renderQuick();
+  header.addEventListener('click', (e) => {
+    if (e.target.closest('[data-more]')) return renderAll();
+    const pick = e.target.closest('[data-pick]');
+    if (!pick) return;
+    closeMenu();
+    react(m, pick.dataset.pick === myReaction ? '' : pick.dataset.pick);
+  });
+
+  const a = m.attachment;
+  const items = [
+    { text: 'Responder', icon: 'reply', action: () => startReply(m.id) },
+    ...(m.body && m.type !== 'call' ? [{ text: 'Copiar', icon: 'copy', action: () => copyText(m.body) }] : []),
+    { text: 'Reagir', icon: 'smilePlus', action: () => openMessageMenuAll(el, point) },
+    ...(a?.url ? [{ text: 'Baixar', icon: 'download', action: () => download(a) }] : []),
+    ...(m.type !== 'call' ? [{ text: 'Encaminhar', icon: 'forward', action: () => openForward(m) }] : []),
+    { text: m.pinnedAt ? 'Desafixar' : 'Fixar', icon: 'pin', action: () => setPinned(m, !m.pinnedAt) },
+    { text: state.starred.has(m.id) ? 'Desfavoritar' : 'Favoritar', icon: 'star', action: () => toggleStar(m) },
+    '-',
+    ...(!mine ? [{ text: 'Denunciar', icon: 'flag', danger: true, action: () => openReport(m) }] : []),
+    ...(mine || state.me.role === 'admin' ? [{ text: mine ? 'Apagar para todos' : 'Apagar (administrador)', icon: 'trash', danger: true, action: () => deleteMsg(m) }] : []),
+  ];
+  const anchor = el.querySelector('.bubble');
+  const r = anchor.getBoundingClientRect();
+  openMenu(anchor, items, { header, className: 'msg-menu', point: point || { x: m.senderId === state.me.id ? r.right - 240 : r.left, y: r.top + 22 } });
+}
+
+/** "Reagir" no menu: abre direto a lista completa de emojis. */
+function openMessageMenuAll(el, point) {
+  openMessageMenu(el, point);
+  openMenuEl?.querySelector('[data-more]')?.click();
+}
+
+async function react(m, emoji) {
+  try {
+    onMessageUpdated({ message: await api.put(`/api/messages/${m.id}/reaction`, { emoji }) });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('Mensagem copiada.');
+  } catch {
+    toast('Não foi possível copiar.', 'error');
+  }
+}
+
+function download(a) {
+  const link = Object.assign(document.createElement('a'), { href: `${a.url}?download=1`, download: a.name || '' });
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
+async function setPinned(m, pinned) {
+  try {
+    onPinsUpdated({ conversationId: m.conversationId, pinned: await api.put(`/api/messages/${m.id}/pin`, { pinned }) });
+    toast(pinned ? 'Mensagem fixada no topo da conversa.' : 'Mensagem desafixada.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function toggleStar(m) {
+  const starred = !state.starred.has(m.id);
+  try {
+    await api.put(`/api/messages/${m.id}/star`, { starred });
+    if (starred) state.starred.add(m.id);
+    else state.starred.delete(m.id);
+    renderMessages();
+    toast(starred ? 'Adicionada às favoritas.' : 'Removida das favoritas.');
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+async function deleteMsg(m) {
+  const mine = m.senderId === state.me.id;
+  const text = mine
+    ? 'Apagar esta mensagem para todos? Ela será substituída por "Esta mensagem foi apagada".'
+    : `Apagar a mensagem de ${m.senderName} para todos (ação de administrador)?`;
+  if (!(await confirmDialog(text, 'Apagar', true))) return;
+  try {
+    onMessageUpdated({ message: await api.del(`/api/messages/${m.id}`) });
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+function openReport(m) {
+  const reasons = ['Conteúdo ofensivo ou assédio', 'Informação confidencial exposta', 'Spam ou propaganda', 'Outro motivo'];
+  const { body, close } = openModal(
+    'Denunciar mensagem',
+    `<form class="report-form">
+      <p class="modal-text">A denúncia vai para os administradores do sistema, junto com uma cópia desta mensagem. ${U.esc(U.firstName(m.senderName))} não fica sabendo quem denunciou.</p>
+      <div class="quote" style="--qc:${U.esc(m.senderColor || 'var(--primary)')}"><strong>${U.esc(m.senderName)}</strong><span>${U.esc(snippetOf(m))}</span></div>
+      <div class="radio-list">${reasons.map((r, i) => `<label class="check-row"><input type="radio" name="kind" value="${U.esc(r)}" ${i === 0 ? 'checked' : ''}> ${U.esc(r)}</label>`).join('')}</div>
+      <label>Detalhes (opcional)<input name="details" maxlength="250" placeholder="Conte o que aconteceu"></label>
+      <p class="form-error"></p>
+      <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancelar</button><button class="btn danger" type="submit">Enviar denúncia</button></div>
+    </form>`,
+    { width: 460 },
+  );
+  const form = body.querySelector('form');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    try {
+      await api.post(`/api/messages/${m.id}/report`, { reason: data.details ? `${data.kind}: ${data.details}` : data.kind });
+      close();
+      toast('Denúncia enviada aos administradores. Obrigado!');
+    } catch (err) {
+      form.querySelector('.form-error').textContent = err.message;
+    }
+  });
+}
+
+function openForward(m) {
+  const convs = [...state.convs.values()]
+    .filter((c) => c.type === 'group' || state.users.get(c.peerId)?.active !== false)
+    .sort((a, b) => (b.lastMessage?.createdAt || b.updatedAt || '').localeCompare(a.lastMessage?.createdAt || a.updatedAt || ''));
+  const withChat = new Set(convs.filter((c) => c.type === 'direct').map((c) => c.peerId));
+  const people = otherUsers().filter((u) => !withChat.has(u.id));
+  const selected = new Set(); // "c:<id>" ou "u:<id>"
+
+  const form = document.createElement('form');
+  form.className = 'forward-form';
+  form.innerHTML = `
+    <div class="quote"><strong>Mensagem</strong><span>${U.esc(snippetOf(m))}</span></div>
+    <div class="search in-modal">${icons.search}<input class="picker-search" type="search" placeholder="Buscar conversa ou colaborador" autocomplete="off"></div>
+    <ul class="people fwd-list"></ul>
+    <p class="form-error"></p>
+    <div class="modal-actions"><button type="button" class="btn ghost" data-close>Cancelar</button><button class="btn primary" type="submit">${icons.send}Enviar</button></div>`;
+  const { close } = openModal('Encaminhar mensagem', form, { width: 480 });
+  const list = form.querySelector('.fwd-list');
+  const search = form.querySelector('.picker-search');
+  const row = (key, name, sub, avatar) => `<li class="person" data-key="${key}">${avatar}
+      <div class="member-info"><strong>${U.esc(name)}</strong><small>${U.esc(sub)}</small></div>
+      <input type="checkbox" ${selected.has(key) ? 'checked' : ''} tabindex="-1"></li>`;
+  const render = () => {
+    const q = U.norm(search.value);
+    const cs = convs.filter((c) => U.norm(convTitle(c)).includes(q));
+    const ps = people.filter((u) => U.norm(`${u.name} ${u.department}`).includes(q));
+    list.innerHTML =
+      (cs.length ? '<li class="list-section">CONVERSAS</li>' : '') +
+      cs.map((c) => row(`c:${c.id}`, convTitle(c), c.type === 'group' ? `Grupo • ${c.memberCount} participantes` : convPeer(c)?.department || '', convAvatar(c, 42))).join('') +
+      (ps.length ? '<li class="list-section">OUTROS COLABORADORES</li>' : '') +
+      ps.map((u) => row(`u:${u.id}`, u.name, u.department || u.email, avatarHtml({ name: u.name, color: u.color, size: 42 }))).join('') ||
+      '<li class="list-empty">Nada encontrado.</li>';
+  };
+  list.addEventListener('click', (e) => {
+    const li = e.target.closest('[data-key]');
+    if (!li) return;
+    const key = li.dataset.key;
+    if (selected.has(key)) selected.delete(key);
+    else if (selected.size >= 10) return toast('Você pode encaminhar para até 10 conversas por vez.');
+    else selected.add(key);
+    render();
+  });
+  search.addEventListener('input', render);
+  render();
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const error = form.querySelector('.form-error');
+    if (!selected.size) return (error.textContent = 'Escolha pelo menos uma conversa.');
+    const button = form.querySelector('button[type=submit]');
+    button.disabled = true;
+    try {
+      const ids = [];
+      for (const key of selected) {
+        const [kind, id] = key.split(':');
+        if (kind === 'c') ids.push(Number(id));
+        else {
+          const conv = await api.post('/api/conversations/direct', { userId: Number(id) });
+          state.convs.set(conv.id, { ...state.convs.get(conv.id), ...conv });
+          ids.push(conv.id);
+        }
+      }
+      await api.post(`/api/messages/${m.id}/forward`, { conversationIds: ids });
+      close();
+      toast(ids.length > 1 ? `Mensagem encaminhada para ${ids.length} conversas.` : 'Mensagem encaminhada.');
+    } catch (err) {
+      error.textContent = err.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+/** Barra com as mensagens fixadas, logo abaixo do cabeçalho da conversa. */
+function renderPinned() {
+  const bar = $('#pinned-bar');
+  const pins = state.pins.get(state.activeId) || [];
+  if (!pins.length) return bar.classList.add('hidden');
+  if (state.pinIndex >= pins.length) state.pinIndex = 0;
+  const m = pins[state.pinIndex];
+  bar.classList.remove('hidden');
+  bar.innerHTML = `<div class="pin-dots">${pins.map((_, i) => `<i class="${i === state.pinIndex ? 'on' : ''}"></i>`).join('')}</div>
+    ${icons.pin}<div class="pin-text"><strong>${U.esc(m.senderId === state.me.id ? 'Você' : m.senderName)}</strong><span>${U.esc(snippetOf(m))}</span></div>
+    ${pins.length > 1 ? `<small>${state.pinIndex + 1} de ${pins.length}</small>` : ''}`;
+  bar.onclick = () => {
+    jumpToMessage(m.id);
+    state.pinIndex = (state.pinIndex + 1) % pins.length; // o próximo clique mostra a próxima fixada
+    renderPinned();
+  };
+}
+
+/** Mensagens favoritas de todas as conversas. */
+async function openStarred() {
+  let list;
+  try {
+    list = await api.get('/api/starred');
+  } catch (err) {
+    return toast(err.message, 'error');
+  }
+  const root = document.createElement('div');
+  root.style.display = 'contents';
+  root.innerHTML = list.length
+    ? `<ul class="starred-list">${list
+        .map((m) => {
+          const c = state.convs.get(m.conversationId);
+          return `<li data-conv="${m.conversationId}" data-msg="${m.id}">
+            <div class="starred-head"><strong>${U.esc(m.senderId === state.me.id ? 'Você' : m.senderName)}</strong>
+              <span>${U.esc(c ? convTitle(c) : '')} • ${U.listTime(m.createdAt)}</span></div>
+            <p>${U.esc(snippetOf(m))}</p></li>`;
+        })
+        .join('')}</ul>`
+    : `<div class="empty-chat" style="margin:20px 0">${icons.star}<strong>Nenhuma mensagem favorita</strong><span>Abra o menu de uma mensagem e escolha "Favoritar".</span></div>`;
+  const { close } = openModal('Mensagens favoritas', root, { width: 520 });
+  root.addEventListener('click', (e) => {
+    const li = e.target.closest('[data-msg]');
+    if (!li) return;
+    close();
+    openAndJump(Number(li.dataset.conv), Number(li.dataset.msg));
+  });
+}
+
+/** Abre a conversa e, quando as mensagens carregarem, rola até a mensagem. */
+function openAndJump(conversationId, messageId) {
+  navigate(conversationId);
+  let tries = 0;
+  const wait = () => {
+    if (state.activeId === conversationId && state.messages.has(conversationId)) return jumpToMessage(messageId);
+    if (tries++ < 50) setTimeout(wait, 100);
+  };
+  wait();
+}
+
+/** Clique longo (celular) e botão direito (computador) abrem o menu da mensagem. */
+function bindMessageMenu(box) {
+  let timer = null;
+  let start = null;
+  let lastPointer = 'mouse';
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
+  box.addEventListener('pointerdown', (e) => {
+    lastPointer = e.pointerType;
+    if (e.pointerType !== 'touch') return;
+    const el = e.target.closest('.msg');
+    if (!el || e.target.closest('a, button')) return;
+    start = { x: e.clientX, y: e.clientY };
+    timer = setTimeout(() => {
+      timer = null;
+      navigator.vibrate?.(15);
+      openMessageMenu(el);
+    }, 480);
+  });
+  box.addEventListener('pointermove', (e) => {
+    if (timer && start && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) cancel();
+  });
+  box.addEventListener('pointerup', cancel);
+  box.addEventListener('pointercancel', cancel);
+  box.addEventListener('contextmenu', (e) => {
+    const el = e.target.closest('.msg');
+    if (!el || el.classList.contains('deleted')) return;
+    if (e.target.closest('a') && lastPointer !== 'touch') return; // mantém o menu do navegador em links
+    e.preventDefault();
+    if (lastPointer !== 'touch') openMessageMenu(el, { x: e.clientX, y: e.clientY });
+  });
+}
+
 function stopTyping() {
   clearTimeout(typingState.timer);
   if (typingState.active && socket) socket.emit('typing', { conversationId: typingState.conversationId, isTyping: false });
@@ -1183,12 +1566,13 @@ function closeMenu() {
   openMenuEl = null;
 }
 
-function openMenu(anchor, items) {
-  if (openMenuEl?.anchor === anchor) return closeMenu();
+function openMenu(anchor, items, { header = null, point = null, className = '' } = {}) {
+  if (openMenuEl?.anchor === anchor && !point) return closeMenu();
   closeMenu();
   const menu = document.createElement('div');
-  menu.className = 'menu';
+  menu.className = `menu ${className}`;
   menu.anchor = anchor;
+  if (header) menu.append(header);
   for (const item of items) {
     if (item === '-') {
       menu.insertAdjacentHTML('beforeend', '<div class="menu-sep"></div>');
@@ -1206,8 +1590,8 @@ function openMenu(anchor, items) {
     }
   }
   document.body.append(menu);
-  const r = anchor.getBoundingClientRect();
-  const left = Math.min(Math.max(8, r.right - menu.offsetWidth), window.innerWidth - menu.offsetWidth - 8);
+  const r = point ? { left: point.x, right: point.x, top: point.y, bottom: point.y } : anchor.getBoundingClientRect();
+  const left = Math.min(Math.max(8, point ? r.left : r.right - menu.offsetWidth), window.innerWidth - menu.offsetWidth - 8);
   let top = r.bottom + 6;
   if (top + menu.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - menu.offsetHeight - 6);
   Object.assign(menu.style, { left: `${left}px`, top: `${top}px` });
@@ -1731,6 +2115,7 @@ function bindApp() {
       '-',
       ...(state.me.role === 'admin' ? [{ text: 'Painel do administrador', icon: 'shield', action: showAdmin }] : []),
       { text: 'Editar perfil', icon: 'user', action: openProfileModal },
+      { text: 'Mensagens favoritas', icon: 'star', action: openStarred },
       { text: 'Aparência', icon: 'palette', action: openAppearance },
       { text: 'Nova conversa', icon: 'chat', action: () => openNewChat() },
       { text: 'Novo grupo', icon: 'users', action: () => openNewChat('group') },
@@ -1839,6 +2224,14 @@ function bindApp() {
   const box = $('#messages');
   box.addEventListener('scroll', () => loadOlder());
   box.addEventListener('click', (e) => {
+    const menuBtn = e.target.closest('[data-menu]');
+    if (menuBtn) return openMessageMenu(menuBtn.closest('.msg'));
+    const rx = e.target.closest('[data-react]');
+    if (rx) {
+      const m = findMessage(Number(rx.closest('.msg').dataset.id));
+      if (m) react(m, rx.classList.contains('mine') ? '' : rx.dataset.react);
+      return;
+    }
     const replyBtn = e.target.closest('[data-reply]');
     if (replyBtn) return startReply(Number(replyBtn.closest('.msg').dataset.id));
     const jump = e.target.closest('[data-jump]');
@@ -1847,6 +2240,7 @@ function bindApp() {
     if (failed) retry(failed.dataset.id);
   });
   bindSwipeToReply(box);
+  bindMessageMenu(box);
   $('#reply-cancel').addEventListener('click', () => {
     cancelReply();
     $('#composer-input').focus();

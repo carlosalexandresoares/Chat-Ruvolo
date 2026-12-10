@@ -30,6 +30,7 @@ export const api = {
   get: (url) => request('GET', url),
   post: (url, body = {}) => request('POST', url, body),
   patch: (url, body = {}) => request('PATCH', url, body),
+  put: (url, body = {}) => request('PUT', url, body),
   del: (url) => request('DELETE', url),
 
   /** Upload com acompanhamento de progresso (0 a 1). */

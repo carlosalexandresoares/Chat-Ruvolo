@@ -102,8 +102,10 @@ const messageInclude = {
       senderId: true,
       sender: { select: { name: true, color: true } },
       attachment: { select: { name: true, mimeType: true } },
+      deletedAt: true,
     },
   },
+  reactions: { select: { emoji: true, userId: true }, orderBy: { createdAt: 'asc' } },
 };
 
 function serializeReply(r) {
@@ -111,12 +113,23 @@ function serializeReply(r) {
   return {
     id: r.id,
     type: lower(r.type),
-    body: r.body.slice(0, 300),
+    deleted: Boolean(r.deletedAt),
+    body: r.deletedAt ? '' : r.body.slice(0, 300),
     senderId: r.senderId,
     senderName: r.sender?.name ?? null,
     senderColor: r.sender?.color ?? null,
-    attachment: r.attachment ? { name: r.attachment.name, mime: r.attachment.mimeType } : null,
+    attachment: r.attachment && !r.deletedAt ? { name: r.attachment.name, mime: r.attachment.mimeType } : null,
   };
+}
+
+/** Agrupa as reações por emoji: [{ emoji, userIds }] na ordem em que apareceram. */
+function groupReactions(list = []) {
+  const map = new Map();
+  for (const r of list) {
+    if (!map.has(r.emoji)) map.set(r.emoji, []);
+    map.get(r.emoji).push(r.userId);
+  }
+  return [...map].map(([emoji, userIds]) => ({ emoji, userIds }));
 }
 
 function serializeMessage(m) {
@@ -135,6 +148,10 @@ function serializeMessage(m) {
       : null,
     replyToId: m.replyToId ?? null,
     replyTo: serializeReply(m.replyTo),
+    forwarded: m.forwarded,
+    pinnedAt: iso(m.pinnedAt),
+    deleted: Boolean(m.deletedAt),
+    reactions: groupReactions(m.reactions),
   };
 }
 
@@ -153,10 +170,10 @@ export async function listMessages(conversationId, { before, limit = 50 } = {}) 
   return { messages: rows.slice(0, limit).reverse().map(serializeMessage), hasMore };
 }
 
-export async function createMessage({ conversationId, senderId = null, type = 'text', body = '', attachmentId = null, replyToId = null, createdAt = new Date() }, db = null) {
+export async function createMessage({ conversationId, senderId = null, type = 'text', body = '', attachmentId = null, replyToId = null, forwarded = false, createdAt = new Date() }, db = null) {
   const run = async (tx) => {
     const message = await tx.message.create({
-      data: { conversationId, senderId, type: type.toUpperCase(), body, attachmentId, replyToId, createdAt },
+      data: { conversationId, senderId, type: type.toUpperCase(), body, attachmentId, replyToId, forwarded, createdAt },
       include: messageInclude,
     });
     await tx.conversation.update({ where: { id: conversationId }, data: { updatedAt: createdAt } });
@@ -177,6 +194,123 @@ export async function validReplyTarget(conversationId, replyToId) {
   if (!Number.isInteger(id) || id <= 0) return null;
   const target = await prisma.message.findFirst({ where: { id, conversationId, type: { not: 'SYSTEM' } }, select: { id: true } });
   return target?.id ?? null;
+}
+
+/* ----------------------------------------------------------------------------
+ * Ações sobre mensagens (reagir, fixar, favoritar, apagar, denunciar)
+ * ------------------------------------------------------------------------- */
+export const getRawMessage = (id) => (Number.isInteger(id) ? prisma.message.findUnique({ where: { id } }) : null);
+
+/** Define (ou remove, com emoji vazio) a reação do usuário. */
+export async function setReaction(messageId, userId, emoji) {
+  if (emoji) {
+    await prisma.messageReaction.upsert({
+      where: { messageId_userId: { messageId, userId } },
+      create: { messageId, userId, emoji },
+      update: { emoji, createdAt: new Date() },
+    });
+  } else {
+    await prisma.messageReaction.deleteMany({ where: { messageId, userId } });
+  }
+  return getMessage(messageId);
+}
+
+export const MAX_PINS = 3;
+
+export async function listPinned(conversationId) {
+  const rows = await prisma.message.findMany({
+    where: { conversationId, pinnedAt: { not: null }, deletedAt: null },
+    include: messageInclude,
+    orderBy: { pinnedAt: 'desc' },
+  });
+  return rows.map(serializeMessage);
+}
+
+/** Fixa/desafixa. Ao passar do limite, desafixa a mais antiga (como no WhatsApp). */
+export async function setPinned(message, userId, pinned) {
+  await prisma.$transaction(async (tx) => {
+    await tx.message.update({ where: { id: message.id }, data: pinned ? { pinnedAt: new Date(), pinnedById: userId } : { pinnedAt: null, pinnedById: null } });
+    if (!pinned) return;
+    const pins = await tx.message.findMany({ where: { conversationId: message.conversationId, pinnedAt: { not: null } }, orderBy: { pinnedAt: 'desc' }, select: { id: true } });
+    const extra = pins.slice(MAX_PINS).map((p) => p.id);
+    if (extra.length) await tx.message.updateMany({ where: { id: { in: extra } }, data: { pinnedAt: null, pinnedById: null } });
+  });
+}
+
+export async function setStarred(messageId, userId, starred) {
+  if (starred) {
+    await prisma.starredMessage.upsert({ where: { userId_messageId: { userId, messageId } }, create: { userId, messageId }, update: {} });
+  } else {
+    await prisma.starredMessage.deleteMany({ where: { userId, messageId } });
+  }
+}
+
+/** Favoritas do usuário (somente das conversas de que ainda participa). */
+export async function listStarred(userId) {
+  const rows = await prisma.starredMessage.findMany({
+    where: { userId, message: { deletedAt: null, conversation: { members: { some: { userId } } } } },
+    include: { message: { include: messageInclude } },
+    orderBy: { createdAt: 'desc' },
+    take: 300,
+  });
+  return rows.map((r) => ({ ...serializeMessage(r.message), starredAt: iso(r.createdAt) }));
+}
+
+/** "Apagar para todos": remove conteúdo, anexo, reações e fixação; mantém o aviso. */
+export async function deleteMessage(messageId) {
+  await prisma.$transaction([
+    prisma.messageReaction.deleteMany({ where: { messageId } }),
+    prisma.message.update({ where: { id: messageId }, data: { deletedAt: new Date(), body: '', attachmentId: null, pinnedAt: null, pinnedById: null } }),
+  ]);
+  return getMessage(messageId);
+}
+
+export async function createReport({ message, reporterId, reason, senderName, conversationTitle }) {
+  const snapshot = message.attachmentId
+    ? `[arquivo: ${(await prisma.attachment.findUnique({ where: { id: message.attachmentId }, select: { name: true } }))?.name || 'anexo'}] ${message.body}`.trim()
+    : message.body;
+  return prisma.messageReport.create({
+    data: { messageId: message.id, reporterId, reason, snapshot, senderName: senderName.slice(0, 80), conversation: conversationTitle.slice(0, 120) },
+  });
+}
+
+export async function listReports() {
+  const rows = await prisma.messageReport.findMany({
+    include: { reporter: { select: { name: true, email: true } }, message: { select: { id: true, deletedAt: true, conversationId: true } } },
+    orderBy: [{ resolvedAt: { sort: 'desc', nulls: 'first' } }, { createdAt: 'desc' }],
+    take: 200,
+  });
+  return rows.map((r) => ({
+    id: r.id,
+    messageId: r.messageId,
+    messageDeleted: !r.message || Boolean(r.message.deletedAt),
+    reporter: r.reporter?.name || 'Usuário removido',
+    reporterEmail: r.reporter?.email || '',
+    reason: r.reason,
+    snapshot: r.snapshot,
+    senderName: r.senderName,
+    conversation: r.conversation,
+    createdAt: iso(r.createdAt),
+    resolvedAt: iso(r.resolvedAt),
+    resolution: r.resolution,
+  }));
+}
+
+export const countOpenReports = () => prisma.messageReport.count({ where: { resolvedAt: null } });
+
+export function resolveReport(id, adminId, resolution) {
+  return prisma.messageReport.update({ where: { id }, data: { resolvedAt: new Date(), resolvedById: adminId, resolution } });
+}
+
+/** Nome legível de uma conversa do ponto de vista de um usuário. */
+export async function conversationTitle(conversationId) {
+  const c = await prisma.conversation.findUnique({
+    where: { id: conversationId },
+    include: { members: { include: { user: { select: { id: true, name: true } } } } },
+  });
+  if (!c) return 'Conversa';
+  if (c.type === 'GROUP') return `Grupo "${c.name}"`;
+  return `Conversa entre ${c.members.map((m) => m.user.name).join(' e ')}`;
 }
 
 export const systemMessage = (conversationId, body, db) => createMessage({ conversationId, type: 'system', body }, db);

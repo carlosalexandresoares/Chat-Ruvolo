@@ -127,3 +127,76 @@ test('painel do administrador e respostas', { skip }, async (t) => {
     assert.equal((await login(email, 'senha-dois')).status, 401);
   });
 });
+
+test('ações de mensagem: reagir, fixar, favoritar, encaminhar, apagar, denunciar', { skip }, async (t) => {
+  const alex = client((await login('alex@ruvolo.com')).cookie);
+  const marina = client((await login('marina@ruvolo.com')).cookie);
+  const users = (await marina('GET', '/api/users')).data;
+  const alexId = users.find((u) => u.email === 'alex@ruvolo.com').id;
+  const conv = (await marina('POST', '/api/conversations/direct', { userId: alexId })).data;
+  const msg = (await marina('POST', `/api/conversations/${conv.id}/messages`, { body: 'Mensagem para ações' })).data;
+
+  await t.test('reagir, trocar e remover reação', async () => {
+    let r = await alex('PUT', `/api/messages/${msg.id}/reaction`, { emoji: '👍' });
+    assert.equal(r.status, 200);
+    assert.deepEqual(r.data.reactions, [{ emoji: '👍', userIds: [alexId] }]);
+    r = await alex('PUT', `/api/messages/${msg.id}/reaction`, { emoji: '❤️' });
+    assert.equal(r.data.reactions[0].emoji, '❤️');
+    assert.equal((await alex('PUT', `/api/messages/${msg.id}/reaction`, { emoji: 'texto' })).status, 400);
+    r = await alex('PUT', `/api/messages/${msg.id}/reaction`, { emoji: '' });
+    assert.equal(r.data.reactions.length, 0);
+  });
+
+  await t.test('fixar aparece no detalhe e limita a 3', async () => {
+    const extra = [];
+    for (let i = 0; i < 3; i++) extra.push((await marina('POST', `/api/conversations/${conv.id}/messages`, { body: `fixa ${i}` })).data);
+    let pins = (await alex('PUT', `/api/messages/${msg.id}/pin`, { pinned: true })).data;
+    assert.equal(pins[0].id, msg.id);
+    for (const m of extra) pins = (await alex('PUT', `/api/messages/${m.id}/pin`, { pinned: true })).data;
+    assert.equal(pins.length, 3);
+    assert.ok(!pins.some((p) => p.id === msg.id), 'a mais antiga foi desafixada');
+    const detail = (await marina('GET', `/api/conversations/${conv.id}`)).data;
+    assert.equal(detail.pinned.length, 3);
+  });
+
+  await t.test('favoritar é individual', async () => {
+    await alex('PUT', `/api/messages/${msg.id}/star`, { starred: true });
+    assert.ok((await alex('GET', '/api/starred')).data.some((m) => m.id === msg.id));
+    assert.ok(!(await marina('GET', '/api/starred')).data.some((m) => m.id === msg.id));
+  });
+
+  await t.test('encaminhar marca como encaminhada e só para conversas próprias', async () => {
+    const group = (await alex('GET', '/api/conversations')).data.find((c) => c.type === 'group');
+    const sent = await alex('POST', `/api/messages/${msg.id}/forward`, { conversationIds: [group.id] });
+    assert.equal(sent.status, 201);
+    assert.equal(sent.data[0].forwarded, true);
+    assert.equal(sent.data[0].body, 'Mensagem para ações');
+    assert.equal((await alex('POST', `/api/messages/${msg.id}/forward`, { conversationIds: [999999] })).status, 404);
+  });
+
+  await t.test('denunciar chega ao administrador', async () => {
+    assert.equal((await alex('POST', `/api/messages/${msg.id}/report`, { reason: 'x' })).status, 400);
+    assert.equal((await marina('POST', `/api/messages/${msg.id}/report`, { reason: 'própria' })).status, 400);
+    assert.equal((await alex('POST', `/api/messages/${msg.id}/report`, { reason: 'Spam ou propaganda' })).status, 201);
+    const reports = (await alex('GET', '/api/admin/reports')).data;
+    const report = reports.find((r) => r.messageId === msg.id && !r.resolvedAt);
+    assert.equal(report.snapshot, 'Mensagem para ações');
+    assert.ok((await alex('GET', '/api/admin/reports/count')).data.open >= 1);
+    assert.equal((await marina('GET', '/api/admin/reports')).status, 403);
+    const after = (await alex('POST', `/api/admin/reports/${report.id}/resolve`, { action: 'delete' })).data;
+    assert.equal(after.find((r) => r.id === report.id).resolution, 'deleted');
+    const list = (await marina('GET', `/api/conversations/${conv.id}/messages`)).data.messages;
+    assert.equal(list.find((m) => m.id === msg.id).deleted, true);
+  });
+
+  await t.test('apagar só a própria mensagem', async () => {
+    const own = (await marina('POST', `/api/conversations/${conv.id}/messages`, { body: 'vou apagar' })).data;
+    const other = client((await login('felipe@ruvolo.com')).cookie);
+    assert.equal((await other('DELETE', `/api/messages/${own.id}`)).status, 404); // nem participa da conversa
+    const r = await marina('DELETE', `/api/messages/${own.id}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.data.deleted, true);
+    assert.equal(r.data.body, '');
+    assert.equal((await alex('PUT', `/api/messages/${own.id}/reaction`, { emoji: '👍' })).status, 400);
+  });
+});
