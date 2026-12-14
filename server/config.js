@@ -41,7 +41,6 @@ export const config = {
     apiKey: env.CLOUDINARY_API_KEY || '',
     apiSecret: env.CLOUDINARY_API_SECRET || '',
   },
-  videoCallBaseUrl: (env.VIDEO_CALL_BASE_URL || '').trim().replace(/\/+$/, ''),
   cookieSecure: bool(env.COOKIE_SECURE, isProduction),
   trustProxy: bool(env.TRUST_PROXY, isProduction),
 };
@@ -50,6 +49,5 @@ export function publicConfig() {
   return {
     allowedDomain: config.allowedDomain,
     maxUploadMb: config.maxUploadMb,
-    videoCall: Boolean(config.videoCallBaseUrl),
   };
 }

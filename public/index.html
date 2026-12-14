@@ -123,7 +123,7 @@
           </button>
           <div class="chat-actions">
             <button class="icon-btn" id="msg-search-btn" title="Buscar na conversa" aria-label="Buscar na conversa"><span data-icon="search"></span></button>
-            <button class="icon-btn" id="video-btn" title="Chamada de vídeo" aria-label="Chamada de vídeo"><span data-icon="video"></span></button>
+            <button class="ext-chip hidden" id="ext-btn" title="Copiar o ramal"><span data-icon="phone"></span><span id="ext-num"></span></button>
             <button class="icon-btn" id="chat-menu-btn" title="Mais opções" aria-label="Mais opções"><span data-icon="more"></span></button>
           </div>
         </header>
@@ -153,7 +153,14 @@
           <button class="icon-btn" id="attach-btn" title="Anexar arquivo" aria-label="Anexar arquivo"><span data-icon="clip"></span></button>
           <input type="file" id="file-input" multiple hidden>
           <textarea id="composer-input" rows="1" placeholder="Digite uma mensagem" maxlength="4000" aria-label="Mensagem"></textarea>
-          <button class="send-btn" id="send-btn" title="Enviar (Enter)" aria-label="Enviar"><span data-icon="send"></span></button>
+          <button class="send-btn hidden" id="send-btn" title="Enviar (Enter)" aria-label="Enviar"><span data-icon="send"></span></button>
+          <button class="send-btn" id="mic-btn" title="Gravar mensagem de voz" aria-label="Gravar mensagem de voz"><span data-icon="mic"></span></button>
+          <div class="rec-bar hidden" id="rec-bar">
+            <button class="icon-btn rec-cancel" id="rec-cancel" title="Descartar áudio" aria-label="Descartar áudio"><span data-icon="trash"></span></button>
+            <span class="rec-dot"></span><span class="rec-time" id="rec-time">0:00</span>
+            <span class="rec-label">Gravando áudio…</span>
+            <button class="send-btn" id="rec-send" title="Enviar áudio" aria-label="Enviar áudio"><span data-icon="send"></span></button>
+          </div>
         </footer>
       </div>
 

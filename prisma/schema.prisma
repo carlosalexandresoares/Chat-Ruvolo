@@ -47,6 +47,8 @@ model User {
   passwordHash         String
   role                 UserRole             @default(MEMBER)
   department           String               @default("") @db.VarChar(60)
+  /// Ramal telefônico (único entre os colaboradores)
+  extension            String?              @unique @db.VarChar(10)
   status               UserStatus           @default(AVAILABLE)
   color                String               @db.VarChar(9)
   active               Boolean              @default(true)
@@ -138,6 +140,8 @@ model Attachment {
   name         String          @db.VarChar(200)
   mimeType     String          @db.VarChar(120)
   size         Int
+  /// Duração em segundos (mensagens de voz)
+  duration     Int?
   uploadedById Int?
   createdAt    DateTime        @default(now())
   uploadedBy   User?           @relation(fields: [uploadedById], references: [id], onDelete: SetNull)

@@ -25,7 +25,7 @@ export const getUserByEmail = (email) => prisma.user.findUnique({ where: { email
 export const listUsers = () => prisma.user.findMany({ orderBy: { name: 'asc' } });
 export const countUsers = () => prisma.user.count();
 
-export async function createUser({ name, email, password, passwordHash, department = '', role = 'member', status = 'available', color }, db = prisma) {
+export async function createUser({ name, email, password, passwordHash, department = '', extension = null, role = 'member', status = 'available', color }, db = prisma) {
   return db.user.create({
     data: {
       name,
@@ -33,6 +33,7 @@ export async function createUser({ name, email, password, passwordHash, departme
       passwordHash: passwordHash || (await bcrypt.hash(password, 10)),
       role: role.toUpperCase(),
       department,
+      extension: extension || null,
       status: status.toUpperCase(),
       color: color || pickColor(email),
     },
@@ -44,6 +45,7 @@ export function updateUser(id, fields) {
   if (fields.name !== undefined) data.name = fields.name;
   if (fields.email !== undefined) data.email = fields.email.trim().toLowerCase();
   if (fields.department !== undefined) data.department = fields.department;
+  if (fields.extension !== undefined) data.extension = fields.extension || null;
   if (fields.role !== undefined) data.role = fields.role.toUpperCase();
   if (fields.active !== undefined) data.active = fields.active;
   if (fields.status !== undefined) data.status = fields.status.toUpperCase();
@@ -53,12 +55,33 @@ export function updateUser(id, fields) {
   return prisma.user.update({ where: { id }, data });
 }
 
+/**
+ * Ramal: só números (até 10 dígitos). Vazio remove o ramal.
+ * Retorna null para "sem ramal" e lança erro 400 se for inválido.
+ */
+export function normalizeExtension(value) {
+  const ext = String(value ?? '').replace(/[\s.\-()]/g, '');
+  if (!ext) return null;
+  if (!/^\d{1,10}$/.test(ext)) throw Object.assign(new Error('O ramal deve ter apenas números (até 10 dígitos).'), { status: 400 });
+  return ext;
+}
+
+/** Garante que o ramal não pertence a outra pessoa. */
+export async function assertExtensionFree(extension, exceptUserId = null) {
+  if (!extension) return;
+  const owner = await prisma.user.findUnique({ where: { extension }, select: { id: true, name: true } });
+  if (owner && owner.id !== exceptUserId) {
+    throw Object.assign(new Error(`O ramal ${extension} já pertence a ${owner.name}.`), { status: 409 });
+  }
+}
+
 export function publicUser(u, online = false) {
   return {
     id: u.id,
     name: u.name,
     email: u.email,
     department: u.department,
+    extension: u.extension || '',
     role: lower(u.role),
     status: lower(u.status),
     color: u.color,
@@ -93,7 +116,7 @@ export const getConversation = (id) => prisma.conversation.findUnique({ where: {
  * ------------------------------------------------------------------------- */
 const messageInclude = {
   sender: { select: { name: true, color: true } },
-  attachment: { select: { id: true, name: true, mimeType: true, size: true } },
+  attachment: { select: { id: true, name: true, mimeType: true, size: true, duration: true } },
   replyTo: {
     select: {
       id: true,
@@ -144,7 +167,7 @@ function serializeMessage(m) {
     body: m.body,
     createdAt: iso(m.createdAt),
     attachment: m.attachment
-      ? { id: m.attachment.id, name: m.attachment.name, mime: m.attachment.mimeType, size: m.attachment.size, url: `/api/files/${m.attachment.id}` }
+      ? { id: m.attachment.id, name: m.attachment.name, mime: m.attachment.mimeType, size: m.attachment.size, duration: m.attachment.duration ?? null, url: `/api/files/${m.attachment.id}` }
       : null,
     replyToId: m.replyToId ?? null,
     replyTo: serializeReply(m.replyTo),

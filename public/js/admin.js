@@ -145,7 +145,7 @@ function build() {
       <div data-pane="users" style="display:contents">
       <div class="admin-stats"></div>
       <div class="admin-tools">
-        <div class="search">${icons.search}<input type="search" data-search placeholder="Buscar por nome, e-mail ou setor" autocomplete="off" aria-label="Buscar usuários"></div>
+        <div class="search">${icons.search}<input type="search" data-search placeholder="Buscar por nome, e-mail, setor ou ramal" autocomplete="off" aria-label="Buscar usuários"></div>
         <nav class="filters">
           <button class="chip active" data-filter="all">Todos</button>
           <button class="chip" data-filter="active">Ativos</button>
@@ -156,7 +156,7 @@ function build() {
       <div class="admin-table-wrap">
         <table class="admin-table">
           <thead><tr>
-            <th>Colaborador</th><th class="col-hide">Setor</th><th>Função</th><th>Situação</th>
+            <th>Colaborador</th><th class="col-hide">Setor</th><th class="col-hide">Ramal</th><th>Função</th><th>Situação</th>
             <th class="col-hide">Último acesso</th><th class="col-num col-hide">Mensagens</th><th></th>
           </tr></thead>
           <tbody></tbody>
@@ -221,11 +221,11 @@ function renderRows() {
     if (view.filter === 'active' && !u.active) return false;
     if (view.filter === 'inactive' && u.active) return false;
     if (view.filter === 'admin' && u.role !== 'admin') return false;
-    return !q || U.norm(`${u.name} ${u.email} ${u.department}`).includes(q);
+    return !q || U.norm(`${u.name} ${u.email} ${u.department} ${u.extension || ''}`).includes(q);
   });
   const body = $('tbody');
   if (!list.length) {
-    body.innerHTML = `<tr><td colspan="7" class="admin-empty">${users.length ? 'Nenhum usuário encontrado.' : 'Carregando…'}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="8" class="admin-empty">${users.length ? 'Nenhum usuário encontrado.' : 'Carregando…'}</td></tr>`;
     return;
   }
   body.innerHTML = list
@@ -240,6 +240,7 @@ function renderRows() {
         <td class="col-user"><div class="cell-user">${avatarHtml({ name: u.name, color: u.color, size: 40 })}
           <div class="member-info"><strong>${U.esc(u.name)}${me ? ' (você)' : ''}</strong><small>${U.esc(u.email)}</small></div></div></td>
         <td class="col-hide">${U.esc(u.department || '—')}</td>
+        <td class="col-hide">${U.esc(u.extension || '—')}</td>
         <td><span class="role-tag ${u.role === 'admin' ? '' : 'role-member'}">${u.role === 'admin' ? 'Administrador' : 'Membro'}</span></td>
         <td>${situation}</td>
         <td class="col-hide">${U.esc(lastAccess(u))}</td>
@@ -306,6 +307,7 @@ function openUserForm(u = null) {
         <label class="full">Nome completo<input name="name" maxlength="80" required value="${U.esc(u?.name || '')}" placeholder="Ex.: Ana Pereira"></label>
         <label class="full">E-mail de acesso<input name="email" type="email" maxlength="120" required value="${U.esc(u?.email || '')}" placeholder="nome@ruvolo.com.br"></label>
         <label>Setor<input name="department" maxlength="60" value="${U.esc(u?.department || '')}" placeholder="Ex.: Comercial"></label>
+        <label>Ramal<input name="extension" inputmode="numeric" maxlength="10" pattern="[0-9]*" value="${U.esc(u?.extension || '')}" placeholder="Ex.: 2045"></label>
         <label>Função
           <select name="role" ${me ? 'disabled' : ''}>
             <option value="member" ${u?.role !== 'admin' ? 'selected' : ''}>Membro</option>
@@ -335,7 +337,7 @@ function openUserForm(u = null) {
     const data = Object.fromEntries(new FormData(form));
     try {
       if (editing) {
-        const payload = { name: data.name, email: data.email, department: data.department };
+        const payload = { name: data.name, email: data.email, department: data.department, extension: data.extension };
         if (!me) Object.assign(payload, { role: data.role, active: form.elements.active.checked });
         upsert(await api.patch(`/api/admin/users/${u.id}`, payload));
         close();

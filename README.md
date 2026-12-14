@@ -17,7 +17,10 @@ Chat corporativo interno (no estilo WhatsApp) para os colaboradores da Ruvolo tr
 - **Silenciar conversas**, **notificações da área de trabalho** e **som** de nova mensagem.
 - **Rascunhos** por conversa, histórico paginado (rolagem infinita) e reenvio de mensagens que falharam.
 - **Responsivo**: desktop, tablet e celular. No celular, a lista e a conversa abrem em telas separadas, com botão de voltar.
-- **Chamada de vídeo** opcional, integrada a um servidor de reuniões da empresa (ex.: Jitsi).
+- **Mensagens de voz**: gravar pelo botão de microfone e ouvir com velocidade 1x, 1,5x ou 2x.
+- **Ramal** de cada colaborador (único), visível na conversa, nos dados do contato e na **lista de ramais**.
+- **Menu da mensagem** (como no WhatsApp): reagir, copiar, baixar, encaminhar, fixar, favoritar, denunciar e apagar.
+- **Visualizador de imagens** em tela cheia, com zoom e navegação entre as fotos da conversa.
 
 ## Tecnologias
 

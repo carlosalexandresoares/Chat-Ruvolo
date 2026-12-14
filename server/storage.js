@@ -58,9 +58,9 @@ function uploadToCloudinary(buffer) {
 }
 
 /** Salva o arquivo e cria o registro do anexo. */
-export async function saveAttachment({ buffer, name, mimeType, uploadedById }) {
+export async function saveAttachment({ buffer, name, mimeType, duration = null, uploadedById }) {
   const prepared = await prepareFile({ buffer, name, mimeType });
-  const base = { name: prepared.name.slice(0, 200), mimeType: prepared.mimeType.slice(0, 120), size: prepared.buffer.length, uploadedById };
+  const base = { name: prepared.name.slice(0, 200), mimeType: prepared.mimeType.slice(0, 120), size: prepared.buffer.length, duration, uploadedById };
   if (cloudinaryEnabled) {
     const storageKey = await uploadToCloudinary(prepared.buffer);
     return prisma.attachment.create({ data: { ...base, storage: 'CLOUDINARY', storageKey } });

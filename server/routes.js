@@ -1,7 +1,6 @@
 import express from 'express';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
-import crypto from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
 import { config, publicConfig } from './config.js';
 import { signToken, setSessionCookie, clearSessionCookie, requireAuth } from './auth.js';
@@ -121,11 +120,21 @@ api.patch('/me', async (req, res) => {
     if (fields.name.length < 2) fail(400, 'Informe seu nome completo.');
   }
   if (req.body?.department !== undefined) fields.department = str(req.body.department, 60);
+  if (req.body?.extension !== undefined) {
+    fields.extension = chat.normalizeExtension(req.body.extension);
+    await chat.assertExtensionFree(fields.extension, req.user.id);
+  }
   if (req.body?.status !== undefined) {
     if (!STATUSES.includes(req.body.status)) fail(400, 'Status inválido.');
     fields.status = req.body.status;
   }
-  const user = await chat.updateUser(req.user.id, fields);
+  let user;
+  try {
+    user = await chat.updateUser(req.user.id, fields);
+  } catch (err) {
+    if (err.code === 'P2002') fail(409, 'Este ramal já pertence a outra pessoa.');
+    throw err;
+  }
   broadcast('user:updated', toPublic(user));
   if (fields.status) await broadcastPresence(user.id);
   res.json({ user: toPublic(user) });
@@ -382,10 +391,16 @@ api.post(
   async (req, res) => {
     const { cid } = await requireMember(req);
     if (!req.file) fail(400, 'Nenhum arquivo enviado.');
+    const mimeType = (req.file.mimetype || 'application/octet-stream').split(';')[0].trim();
+    // Duração informada pelo navegador ao gravar uma mensagem de voz
+    const duration = /^audio\//.test(mimeType) && req.body?.duration !== undefined
+      ? Math.min(Math.max(Math.round(Number(req.body.duration) || 0), 0), 3600)
+      : null;
     const attachment = await saveAttachment({
       buffer: req.file.buffer,
       name: fixFileName(req.file.originalname || 'arquivo'),
-      mimeType: req.file.mimetype || 'application/octet-stream',
+      mimeType,
+      duration,
       uploadedById: req.user.id,
     });
     const message = await chat.createMessage({
@@ -401,7 +416,7 @@ api.post(
   },
 );
 
-const INLINE_TYPES = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|video\/(mp4|webm)|audio\/(mpeg|ogg|wav|webm))$/;
+const INLINE_TYPES = /^(image\/(png|jpe?g|gif|webp|bmp)|application\/pdf|video\/(mp4|webm)|audio\/(mpeg|ogg|wav|webm|mp4|aac|x-m4a))$/;
 
 api.get('/files/:id', async (req, res) => {
   const file = await chat.getAttachmentForUser(Number(req.params.id), req.user.id);
@@ -419,16 +434,6 @@ api.get('/files/:id', async (req, res) => {
   );
   res.setHeader('Cache-Control', 'private, max-age=86400');
   await pipeline(stream, res);
-});
-
-/* ----- Chamada de vídeo ----- */
-api.post('/conversations/:id/call', async (req, res) => {
-  const { cid } = await requireMember(req);
-  if (!config.videoCallBaseUrl) fail(400, 'Chamadas de vídeo ainda não foram configuradas pelo administrador.');
-  const room = `ruvolo-${cid}-${crypto.randomBytes(5).toString('hex')}`;
-  const message = await chat.createMessage({ conversationId: cid, senderId: req.user.id, type: 'call', body: `${config.videoCallBaseUrl}/${room}` });
-  await publishMessage(message);
-  res.status(201).json(message);
 });
 
 /* ----------------------------------------------------------------------------

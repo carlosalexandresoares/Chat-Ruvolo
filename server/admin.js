@@ -70,6 +70,7 @@ adminRouter.post('/users', async (req, res) => {
   const name = str(req.body?.name, 80);
   const email = str(req.body?.email, 120).toLowerCase();
   const department = str(req.body?.department, 60);
+  const extension = chat.normalizeExtension(req.body?.extension);
   const role = ROLES.includes(req.body?.role) ? req.body.role : 'member';
   let password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -79,12 +80,13 @@ adminRouter.post('/users', async (req, res) => {
   if (generated) password = generatePassword();
   if (password.length < MIN_PASSWORD) fail(400, `A senha deve ter pelo menos ${MIN_PASSWORD} caracteres.`);
   if (await chat.getUserByEmail(email)) fail(409, 'Já existe uma conta com este e-mail.');
+  await chat.assertExtensionFree(extension);
 
   let user;
   try {
-    user = await chat.createUser({ name, email, password, department, role });
+    user = await chat.createUser({ name, email, password, department, extension, role });
   } catch (err) {
-    if (err.code === 'P2002') fail(409, 'Já existe uma conta com este e-mail.');
+    if (err.code === 'P2002') fail(409, String(err.meta?.target).includes('extension') ? 'Este ramal já pertence a outra pessoa.' : 'Já existe uma conta com este e-mail.');
     throw err;
   }
   publishUser(user);
@@ -109,6 +111,10 @@ adminRouter.patch('/users/:id', async (req, res) => {
     if (other && other.id !== target.id) fail(409, 'Já existe uma conta com este e-mail.');
   }
   if (req.body?.department !== undefined) fields.department = str(req.body.department, 60);
+  if (req.body?.extension !== undefined) {
+    fields.extension = chat.normalizeExtension(req.body.extension);
+    await chat.assertExtensionFree(fields.extension, target.id);
+  }
   if (req.body?.role !== undefined) {
     if (!ROLES.includes(req.body.role)) fail(400, 'Função inválida.');
     fields.role = req.body.role;
@@ -124,7 +130,7 @@ adminRouter.patch('/users/:id', async (req, res) => {
   try {
     user = await chat.updateUser(target.id, fields);
   } catch (err) {
-    if (err.code === 'P2002') fail(409, 'Já existe uma conta com este e-mail.');
+    if (err.code === 'P2002') fail(409, String(err.meta?.target).includes('extension') ? 'Este ramal já pertence a outra pessoa.' : 'Já existe uma conta com este e-mail.');
     throw err;
   }
   publishUser(user);

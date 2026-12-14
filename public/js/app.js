@@ -437,6 +437,7 @@ async function openConversation(id) {
   $('#chat-active').classList.remove('hidden');
   $('#app').classList.add('chat-open');
 
+  if (rec.recorder) stopRecording(false);
   const input = $('#composer-input');
   input.value = state.drafts.get(id) || '';
   autoGrow();
@@ -527,7 +528,7 @@ function previewText(c) {
   let text;
   if (m.type === 'system') return m.body;
   if (m.deleted) return m.senderId === state.me.id ? '🚫 Você apagou esta mensagem' : '🚫 Mensagem apagada';
-  if (m.type === 'call') text = '📹 Chamada de vídeo';
+  if (isVoice(m.attachment)) text = `🎤 Mensagem de voz${m.attachment.duration ? ` (${fmtDur(m.attachment.duration)})` : ''}`;
   else if (m.type === 'file') text = `${m.attachment?.mime?.startsWith('image/') ? '📷' : '📎'} ${m.body || m.attachment?.name || 'Arquivo'}`;
   else text = m.body;
   if (m.senderId === state.me.id) return `Você: ${text}`;
@@ -551,7 +552,7 @@ function renderList() {
   if (q && state.filter !== 'groups') {
     const withChat = new Set(items.filter((c) => c.type === 'direct' && c.lastMessage).map((c) => c.peerId));
     const people = [...state.users.values()].filter(
-      (u) => u.active !== false && u.id !== state.me.id && !withChat.has(u.id) && (U.norm(u.name).includes(q) || U.norm(u.department).includes(q)),
+      (u) => u.active !== false && u.id !== state.me.id && !withChat.has(u.id) && U.norm(`${u.name} ${u.department} ${u.extension || ''}`).includes(q),
     );
     if (people.length) {
       html += `<li class="list-section">COLABORADORES</li>`;
@@ -560,7 +561,7 @@ function renderList() {
           (u) => `<li class="conv-item" data-user="${u.id}">
             ${avatarHtml({ name: u.name, color: u.color, online: u.online, status: u.status })}
             <div class="conv-body"><div class="conv-row"><span class="conv-name">${U.esc(u.name)}</span></div>
-            <div class="conv-preview"><span>${U.esc(u.department || u.email)}</span></div></div></li>`,
+            <div class="conv-preview"><span>${U.esc(personSub(u))}</span></div></div></li>`,
         )
         .join('');
     }
@@ -689,6 +690,9 @@ function renderHeader() {
     sub.textContent = peer?.online ? `online • ${STATUS[peer.status]?.label || 'Disponível'}` : U.lastSeen(peer?.lastSeen);
     sub.title = peer?.department || '';
   }
+  const peer = c.type === 'direct' ? convPeer(c) : null;
+  $('#ext-btn').classList.toggle('hidden', !peer?.extension);
+  $('#ext-num').innerHTML = peer?.extension ? `<span class="ext-label">Ramal </span>${U.esc(peer.extension)}` : '';
 }
 
 function statusOf(m) {
@@ -734,8 +738,8 @@ function highlight(text, q) {
 /** Texto curto que representa uma mensagem (citações, barra de resposta). */
 function snippetOf(m) {
   if (!m) return '';
-  if (m.type === 'call') return '📹 Chamada de vídeo';
   const a = m.attachment;
+  if (isVoice(a)) return '🎤 Mensagem de voz';
   if (a) {
     const icon = /^image\//.test(a.mime || '') ? '📷' : '📎';
     return `${icon} ${m.body || (icon === '📷' ? 'Foto' : a.name)}`;
@@ -778,13 +782,12 @@ function messageHtml(m, { first, last, isGroup }) {
 
   let content = '';
   const a = m.attachment;
-  if (m.type === 'call') {
-    content = `<div class="call-card"><div class="file-ic">${icons.video}</div><div><strong>Chamada de vídeo</strong><span>Clique para participar da sala</span></div>
-      <a class="btn primary btn-sm" href="${U.esc(m.body)}" target="_blank" rel="noopener noreferrer">Entrar</a></div>`;
-  } else if (a) {
+  if (a) {
     const url = a.localUrl || a.url;
     const isImage = /^image\/(png|jpe?g|gif|webp|bmp)$/.test(a.mime || '');
-    if (isImage && url) {
+    if (isVoice(a) && url) {
+      content = voiceHtml(m, url, mine);
+    } else if (isImage && url) {
       content = `<a class="msg-img" href="${U.esc(url)}" data-view><img src="${U.esc(url)}" alt="${U.esc(a.name)}" loading="lazy"></a>`;
     } else {
       const nameHtml = a.url
@@ -796,7 +799,7 @@ function messageHtml(m, { first, last, isGroup }) {
     }
     if (m.uploading) content += `<div class="progress"><span style="width:${Math.round((m.progress || 0) * 100)}%"></span></div>`;
   }
-  if (m.body && m.type !== 'call') content += `<div class="msg-text">${highlight(m.body, state.msgQuery)}</div>`;
+  if (m.body) content += `<div class="msg-text">${highlight(m.body, state.msgQuery)}</div>`;
   if (m.deleted) content = `<div class="msg-deleted">${icons.ban}${mine ? 'Você apagou esta mensagem' : 'Esta mensagem foi apagada'}</div>`;
 
   let quote = '';
@@ -916,6 +919,7 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
 
   const nodes = patchChildren(box, items);
   box.dataset.conv = String(id);
+  syncVoiceUi();
   updateTicks(msgs, nodes, keyOf);
 
   const stick = toBottom || (nearBottom && !prepend);
@@ -1054,7 +1058,7 @@ async function uploadFiles(files) {
   }
 }
 
-async function uploadFile(file, reply = {}) {
+async function uploadFile(file, reply = {}, extra = {}) {
   const id = state.activeId;
   if (!id || !state.messages.has(id)) return;
   const max = state.config.maxUploadMb || 25;
@@ -1066,7 +1070,13 @@ async function uploadFile(file, reply = {}) {
     uploading: true,
     progress: 0,
     file,
-    attachment: { name: file.name || 'imagem.png', size: file.size, mime: file.type, localUrl: isImage ? URL.createObjectURL(file) : null },
+    attachment: {
+      name: file.name || 'imagem.png',
+      size: file.size,
+      mime: file.type,
+      duration: extra.duration ?? null,
+      localUrl: isImage || /^audio\//.test(file.type) ? URL.createObjectURL(file) : null,
+    },
     ...reply,
   });
   pushTemp(temp);
@@ -1078,6 +1088,7 @@ async function deliverFile(temp) {
   form.append('clientId', temp.clientId);
   form.append('caption', '');
   if (temp.replyToId) form.append('replyToId', String(temp.replyToId));
+  if (temp.attachment.duration != null) form.append('duration', String(temp.attachment.duration));
   form.append('file', temp.file, temp.attachment.name);
   try {
     const message = await api.upload(`/api/conversations/${temp.conversationId}/attachments`, form, (p) => {
@@ -1160,7 +1171,7 @@ function bindSwipeToReply(box) {
   let suppressClick = false;
 
   box.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || e.target.closest('a, button, .quote, video, audio')) return;
+    if (e.button !== 0 || e.target.closest('a, button, input, .quote, video, audio')) return;
     const el = e.target.closest('.msg');
     if (!el || !el.querySelector('[data-reply]')) return;
     drag = { el, id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, active: false };
@@ -1249,10 +1260,10 @@ function openMessageMenu(el, point = null, { reactOnly = false } = {}) {
   const a = m.attachment;
   const items = reactOnly ? [] : [
     { text: 'Responder', icon: 'reply', action: () => startReply(m.id) },
-    ...(m.body && m.type !== 'call' ? [{ text: 'Copiar', icon: 'copy', action: () => copyText(m.body) }] : []),
+    ...(m.body ? [{ text: 'Copiar', icon: 'copy', action: () => copyText(m.body) }] : []),
     { text: 'Reagir', icon: 'smilePlus', action: () => openMessageMenuAll(el, point) },
     ...(a?.url ? [{ text: 'Baixar', icon: 'download', action: () => download(a) }] : []),
-    ...(m.type !== 'call' ? [{ text: 'Encaminhar', icon: 'forward', action: () => openForward(m) }] : []),
+    { text: 'Encaminhar', icon: 'forward', action: () => openForward(m) },
     { text: m.pinnedAt ? 'Desafixar' : 'Fixar', icon: 'pin', action: () => setPinned(m, !m.pinnedAt) },
     { text: state.starred.has(m.id) ? 'Desfavoritar' : 'Favoritar', icon: 'star', action: () => toggleStar(m) },
     '-',
@@ -1443,6 +1454,255 @@ function openViewer(msgId) {
   $('[data-v=close]', root).focus();
 }
 
+/* ==========================================================================
+ * Ramal
+ * ======================================================================== */
+const personSub = (u) => [u.department || (u.extension ? '' : u.email), u.extension ? `Ramal ${u.extension}` : ''].filter(Boolean).join(' • ');
+
+async function copyExtension(u) {
+  try {
+    await navigator.clipboard.writeText(u.extension);
+    toast(`Ramal de ${U.firstName(u.name)} (${u.extension}) copiado.`);
+  } catch {
+    toast(`Ramal de ${U.firstName(u.name)}: ${u.extension}`);
+  }
+}
+
+/** Lista de ramais de todos os colaboradores, com busca. */
+function openExtensions() {
+  const root = document.createElement('div');
+  root.style.display = 'contents';
+  root.innerHTML = `<div class="search in-modal">${icons.search}<input class="picker-search" type="search" placeholder="Buscar por nome, setor ou ramal" aria-label="Buscar ramal" autocomplete="off"></div>
+    <ul class="people ext-list"></ul>`;
+  const input = $('input', root);
+  const list = $('ul', root);
+  const people = [...state.users.values()].filter((u) => u.active !== false).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  const render = () => {
+    const q = U.norm(input.value);
+    const found = people.filter((u) => U.norm(`${u.name} ${u.department} ${u.extension || ''}`).includes(q));
+    list.innerHTML = found.length
+      ? found
+          .map(
+            (u) => `<li class="person" data-id="${u.id}">
+              ${avatarHtml({ name: u.name, color: u.color, size: 42, online: u.online, status: u.status })}
+              <div class="member-info"><strong>${U.esc(u.name)}${u.id === state.me.id ? ' (você)' : ''}</strong><small>${U.esc(u.department || 'Setor não informado')}</small></div>
+              ${u.extension
+                ? `<button class="ext-chip" data-copy="${u.id}" title="Copiar o ramal">${icons.phone}<span>${U.esc(u.extension)}</span></button>`
+                : '<span class="ext-none">sem ramal</span>'}
+            </li>`,
+          )
+          .join('')
+      : '<li class="list-empty">Ninguém encontrado.</li>';
+  };
+  render();
+  input.addEventListener('input', render);
+  const { close } = openModal('Lista de ramais', root, { width: 520 });
+  list.addEventListener('click', (e) => {
+    const copy = e.target.closest('[data-copy]');
+    if (copy) return copyExtension(state.users.get(Number(copy.dataset.copy)));
+    const li = e.target.closest('[data-id]');
+    if (!li || Number(li.dataset.id) === state.me.id) return;
+    close();
+    openDirectWith(Number(li.dataset.id));
+  });
+}
+
+async function openDirectWith(userId) {
+  try {
+    const conv = await api.post('/api/conversations/direct', { userId });
+    state.convs.set(conv.id, { ...state.convs.get(conv.id), ...conv });
+    navigate(conv.id);
+  } catch (err) {
+    toast(err.message, 'error');
+  }
+}
+
+/* ==========================================================================
+ * Mensagens de voz: player
+ * ======================================================================== */
+const isVoice = (a) => Boolean(a && /^audio\//.test(a.mime || ''));
+const fmtDur = (sec) => {
+  const s = Math.max(0, Math.round(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function voiceHtml(m, url, mine) {
+  const who = mine ? state.me : { name: m.senderName, color: m.senderColor };
+  const dur = m.attachment.duration || 0;
+  return `<div class="voice" data-mid="${U.esc(String(m.clientId || m.id))}" data-src="${U.esc(url)}" data-dur="${dur}">
+    <button type="button" class="voice-play" data-voice-play aria-label="Reproduzir áudio">${icons.play}</button>
+    <div class="voice-track">
+      <input type="range" class="voice-seek" min="0" max="1000" value="0" step="1" aria-label="Posição do áudio">
+      <div class="voice-meta"><span class="voice-time">${dur ? fmtDur(dur) : '0:00'}</span><button type="button" class="voice-speed" data-voice-speed hidden>1x</button></div>
+    </div>
+    <div class="voice-av">${avatarHtml({ name: who.name, color: who.color, size: 44 })}<span class="voice-mic">${icons.mic}</span></div>
+  </div>`;
+}
+
+const voice = { audio: null, mid: null, src: '', speed: 1, blobs: new Map() };
+
+function voiceDuration(el) {
+  const d = voice.audio?.duration;
+  return Number.isFinite(d) && d > 0 ? d : Number(el?.dataset.dur) || 0;
+}
+
+/** Atualiza na tela o áudio que está tocando (o balão pode ter sido redesenhado). */
+function syncVoiceUi() {
+  document.querySelectorAll('.voice').forEach((el) => {
+    const active = voice.audio && el.dataset.mid === voice.mid;
+    const playing = active && !voice.audio.paused;
+    el.classList.toggle('playing', Boolean(playing));
+    el.querySelector('.voice-play').innerHTML = playing ? icons.pause : icons.play;
+    el.querySelector('.voice-play').setAttribute('aria-label', playing ? 'Pausar áudio' : 'Reproduzir áudio');
+    const speed = el.querySelector('.voice-speed');
+    speed.hidden = !active;
+    speed.textContent = `${String(voice.speed).replace('.', ',')}x`;
+    const seek = el.querySelector('.voice-seek');
+    const time = el.querySelector('.voice-time');
+    if (active) {
+      const total = voiceDuration(el);
+      const cur = voice.audio.currentTime || 0;
+      if (!seek.matches(':active')) seek.value = total ? Math.min(1000, Math.round((cur / total) * 1000)) : 0;
+      time.textContent = fmtDur(cur > 0 || playing ? cur : total);
+    } else {
+      seek.value = 0;
+      time.textContent = fmtDur(Number(el.dataset.dur) || 0);
+    }
+    seek.style.setProperty('--p', `${seek.value / 10}%`);
+  });
+}
+
+async function voiceSource(src) {
+  if (src.startsWith('blob:')) return src;
+  if (voice.blobs.has(src)) return voice.blobs.get(src);
+  // Baixa o áudio inteiro: assim avançar/voltar funciona em qualquer navegador
+  const res = await fetch(src, { credentials: 'same-origin' });
+  if (!res.ok) throw new Error('Não foi possível carregar o áudio.');
+  const url = URL.createObjectURL(await res.blob());
+  voice.blobs.set(src, url);
+  return url;
+}
+
+async function toggleVoice(el) {
+  if (!el) return;
+  if (voice.audio && voice.mid === el.dataset.mid) {
+    if (voice.audio.paused) voice.audio.play().catch(() => {});
+    else voice.audio.pause();
+    return;
+  }
+  voice.audio?.pause();
+  const mid = el.dataset.mid;
+  voice.mid = mid;
+  el.classList.add('loading');
+  try {
+    const src = await voiceSource(el.dataset.src);
+    if (voice.mid !== mid) return;
+    const audio = new Audio(src);
+    audio.playbackRate = voice.speed;
+    voice.audio = audio;
+    audio.addEventListener('timeupdate', syncVoiceUi);
+    audio.addEventListener('play', syncVoiceUi);
+    audio.addEventListener('pause', syncVoiceUi);
+    audio.addEventListener('loadedmetadata', syncVoiceUi);
+    audio.addEventListener('ended', () => {
+      audio.currentTime = 0;
+      voice.audio = null;
+      voice.mid = null;
+      syncVoiceUi();
+      playNextVoice(mid);
+    });
+    await audio.play();
+  } catch (err) {
+    voice.mid = null;
+    toast(err.message || 'Não foi possível tocar o áudio.', 'error');
+  } finally {
+    document.querySelectorAll('.voice.loading').forEach((x) => x.classList.remove('loading'));
+    syncVoiceUi();
+  }
+}
+
+/** Como no WhatsApp: ao terminar, toca o próximo áudio seguido da mesma conversa. */
+function playNextVoice(mid) {
+  const all = [...document.querySelectorAll('#messages .msg')];
+  const i = all.findIndex((x) => x.querySelector(`.voice[data-mid="${CSS.escape(mid)}"]`));
+  const next = all[i + 1]?.querySelector('.voice');
+  if (i >= 0 && next) toggleVoice(next);
+}
+
+function cycleVoiceSpeed() {
+  voice.speed = voice.speed === 1 ? 1.5 : voice.speed === 1.5 ? 2 : 1;
+  if (voice.audio) voice.audio.playbackRate = voice.speed;
+  syncVoiceUi();
+}
+
+function seekVoice(el, value) {
+  if (!voice.audio || voice.mid !== el.dataset.mid) return;
+  const total = voiceDuration(el);
+  if (total) voice.audio.currentTime = (value / 1000) * total;
+  syncVoiceUi();
+}
+
+/* ==========================================================================
+ * Mensagens de voz: gravação
+ * ======================================================================== */
+const MAX_RECORDING = 10 * 60; // 10 minutos
+const rec = { recorder: null, stream: null, chunks: [], startedAt: 0, timer: null, conv: null, mime: '' };
+
+async function startRecording() {
+  if (rec.recorder || !state.activeId) return;
+  if (!window.isSecureContext) return toast('Para gravar áudio, o chat precisa ser acessado por HTTPS.', 'error');
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('Este navegador não permite gravar áudio.', 'error');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  } catch (err) {
+    const denied = err.name === 'NotAllowedError' || err.name === 'SecurityError';
+    return toast(denied ? 'Permita o uso do microfone no navegador para gravar áudio.' : 'Nenhum microfone encontrado.', 'error');
+  }
+  const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'].find((t) => MediaRecorder.isTypeSupported?.(t)) || '';
+  const recorder = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 32000 } : undefined);
+  Object.assign(rec, { recorder, stream, chunks: [], startedAt: Date.now(), conv: state.activeId, mime: recorder.mimeType || mime || 'audio/webm' });
+  recorder.addEventListener('dataavailable', (e) => e.data.size && rec.chunks.push(e.data));
+  recorder.start(250);
+  voice.audio?.pause();
+  $('.composer').classList.add('recording');
+  $('#rec-bar').classList.remove('hidden');
+  $('#emoji-panel').classList.add('hidden');
+  const tick = () => {
+    const sec = (Date.now() - rec.startedAt) / 1000;
+    $('#rec-time').textContent = fmtDur(Math.floor(sec));
+    if (sec >= MAX_RECORDING) stopRecording(true);
+  };
+  tick();
+  rec.timer = setInterval(tick, 250);
+}
+
+function stopRecording(send) {
+  const { recorder, stream, conv } = rec;
+  if (!recorder) return;
+  clearInterval(rec.timer);
+  const seconds = (Date.now() - rec.startedAt) / 1000;
+  rec.recorder = null;
+  $('.composer').classList.remove('recording');
+  $('#rec-bar').classList.add('hidden');
+  recorder.addEventListener(
+    'stop',
+    () => {
+      stream.getTracks().forEach((t) => t.stop());
+      if (!send) return;
+      if (seconds < 1) return toast('Áudio muito curto. Toque no microfone, fale e depois envie.');
+      if (state.activeId !== conv) return;
+      const type = rec.mime.split(';')[0];
+      const ext = type.includes('mp4') ? 'm4a' : type.includes('ogg') ? 'ogg' : 'webm';
+      const stamp = new Date().toLocaleString('pt-BR').replace(/[/:]/g, '-').replace(', ', ' às ');
+      const file = new File(rec.chunks, `Áudio ${stamp}.${ext}`, { type });
+      uploadFile(file, takeReply(), { duration: Math.round(seconds) });
+    },
+    { once: true },
+  );
+  recorder.stop();
+}
+
 async function setPinned(m, pinned) {
   try {
     onPinsUpdated({ conversationId: m.conversationId, pinned: await api.put(`/api/messages/${m.id}/pin`, { pinned }) });
@@ -1531,7 +1791,7 @@ function openForward(m) {
   const render = () => {
     const q = U.norm(search.value);
     const cs = convs.filter((c) => U.norm(convTitle(c)).includes(q));
-    const ps = people.filter((u) => U.norm(`${u.name} ${u.department}`).includes(q));
+    const ps = people.filter((u) => U.norm(`${u.name} ${u.department} ${u.extension || ''}`).includes(q));
     list.innerHTML =
       (cs.length ? '<li class="list-section">CONVERSAS</li>' : '') +
       cs.map((c) => row(`c:${c.id}`, convTitle(c), c.type === 'group' ? `Grupo • ${c.memberCount} participantes` : convPeer(c)?.department || '', convAvatar(c, 42))).join('') +
@@ -1694,7 +1954,15 @@ function onComposerInput() {
   typingState.timer = setTimeout(stopTyping, 3000);
 }
 
+/** Como no WhatsApp: com o campo vazio, mostra o microfone no lugar do enviar. */
+function updateSendMode() {
+  const empty = !$('#composer-input').value.trim();
+  $('#send-btn').classList.toggle('hidden', empty);
+  $('#mic-btn').classList.toggle('hidden', !empty);
+}
+
 function autoGrow() {
+  updateSendMode();
   const input = $('#composer-input');
   input.style.height = 'auto';
   input.style.height = `${Math.min(input.scrollHeight + 2, 160)}px`;
@@ -1758,7 +2026,7 @@ function notify(m, c) {
   playSound();
   if (focused || !('Notification' in window) || Notification.permission !== 'granted') return;
   const title = c.type === 'group' ? `${m.senderName} • ${c.name}` : m.senderName;
-  const body = m.type === 'file' ? `📎 ${m.attachment?.name || 'Arquivo'}` : m.type === 'call' ? '📹 Chamada de vídeo' : m.body;
+  const body = isVoice(m.attachment) ? '🎤 Mensagem de voz' : m.type === 'file' ? `📎 ${m.attachment?.name || 'Arquivo'}` : m.body;
   try {
     const n = new Notification(title, { body: body.slice(0, 140), tag: `conv-${c.id}`, icon: '/img/icon.svg' });
     n.onclick = () => {
@@ -1889,7 +2157,7 @@ function peopleListHtml(users, { selectable = false, selected = new Set() } = {}
     .map(
       (u) => `<li class="person" data-id="${u.id}">
         ${avatarHtml({ name: u.name, color: u.color, size: 42, online: u.online, status: u.status })}
-        <div class="member-info"><strong>${U.esc(u.name)}</strong><small>${U.esc(u.department || u.email)}</small></div>
+        <div class="member-info"><strong>${U.esc(u.name)}</strong><small>${U.esc(personSub(u))}</small></div>
         ${selectable ? `<input type="checkbox" ${selected.has(u.id) ? 'checked' : ''} tabindex="-1" aria-label="Selecionar ${U.esc(u.name)}">` : ''}
       </li>`,
     )
@@ -1899,7 +2167,7 @@ function peopleListHtml(users, { selectable = false, selected = new Set() } = {}
 const otherUsers = (exclude = new Set()) =>
   [...state.users.values()].filter((u) => u.active !== false && u.id !== state.me.id && !exclude.has(u.id)).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
 
-const filterUsers = (users, q) => users.filter((u) => U.norm(`${u.name} ${u.department} ${u.email}`).includes(U.norm(q)));
+const filterUsers = (users, q) => users.filter((u) => U.norm(`${u.name} ${u.department} ${u.email} ${u.extension || ''}`).includes(U.norm(q)));
 
 /** Lista de seleção múltipla reutilizada em "novo grupo" e "adicionar participantes". */
 function memberPicker(container, users) {
@@ -2015,6 +2283,7 @@ function openProfileModal() {
     <form class="profile-form">
       <label>Nome completo<input name="name" maxlength="80" value="${U.esc(me.name)}" required></label>
       <label>Setor<input name="department" maxlength="60" value="${U.esc(me.department || '')}"></label>
+      <label>Ramal<input name="extension" inputmode="numeric" maxlength="10" pattern="[0-9]*" value="${U.esc(me.extension || '')}" placeholder="Ex.: 2045"></label>
       <label>E-mail<input value="${U.esc(me.email)}" disabled></label>
       <p class="form-error"></p>
       <div class="modal-actions"><button class="btn primary" type="submit">Salvar perfil</button></div>
@@ -2209,6 +2478,7 @@ function renderInfo() {
   } else if (peer) {
     html += `<div class="info-sec">
       <div class="info-row">${icons.users}<div><span>${U.esc(peer.department || 'Setor não informado')}</span><small>Setor</small></div></div>
+      <div class="info-row ${peer.extension ? 'clickable' : ''}" ${peer.extension ? 'data-act="copy-ext" title="Copiar o ramal"' : ''}>${icons.phone}<div><span>${peer.extension ? U.esc(peer.extension) : 'Ramal não informado'}</span><small>Ramal</small></div></div>
       <div class="info-row">${icons.info}<div><span>${peer.online ? `Online • ${STATUS[peer.status]?.label}` : U.esc(U.lastSeen(peer.lastSeen))}</span><small>Status</small></div></div></div>`;
   }
 
@@ -2221,7 +2491,7 @@ function renderInfo() {
           const user = state.users.get(m.id) || m;
           const isMe = m.id === state.me.id;
           return `<div class="member">${avatarHtml({ name: m.name, color: m.color, size: 42, online: user.online, status: user.status })}
-            <div class="member-info"><strong>${U.esc(isMe ? `${m.name} (você)` : m.name)}</strong><small>${U.esc(m.department || m.email)}</small></div>
+            <div class="member-info"><strong>${U.esc(isMe ? `${m.name} (você)` : m.name)}</strong><small>${U.esc(personSub(user.extension !== undefined ? user : m))}</small></div>
             ${m.memberRole === 'admin' ? '<span class="role-tag">Admin</span>' : ''}
             ${isAdmin && !isMe ? `<button class="icon-btn" data-act="remove" data-user="${m.id}" title="Remover do grupo">${icons.x}</button>` : ''}</div>`;
         })
@@ -2237,6 +2507,7 @@ async function infoAction(act, target) {
   if (!c) return;
   try {
     if (act === 'close-info') $('#info-panel').classList.add('hidden');
+    if (act === 'copy-ext') copyExtension(convPeer(c));
     if (act === 'edit-group') openEditGroup();
     if (act === 'add-members') openAddMembers();
     if (act === 'mute') {
@@ -2337,6 +2608,7 @@ function bindApp() {
       ...(state.me.role === 'admin' ? [{ text: 'Painel do administrador', icon: 'shield', action: showAdmin }] : []),
       { text: 'Editar perfil', icon: 'user', action: openProfileModal },
       { text: 'Mensagens favoritas', icon: 'star', action: openStarred },
+      { text: 'Lista de ramais', icon: 'phone', action: openExtensions },
       { text: 'Aparência', icon: 'palette', action: openAppearance },
       { text: 'Nova conversa', icon: 'chat', action: () => openNewChat() },
       { text: 'Novo grupo', icon: 'users', action: () => openNewChat('group') },
@@ -2396,20 +2668,15 @@ function bindApp() {
   });
   $('#msg-search-close').addEventListener('click', closeMsgSearch);
 
-  $('#video-btn').addEventListener('click', async () => {
-    const c = state.convs.get(state.activeId);
-    if (!c) return;
-    if (!state.config.videoCall) {
-      return toast('Chamadas de vídeo ainda não foram configuradas. Peça ao administrador para definir VIDEO_CALL_BASE_URL.');
-    }
-    if (!(await confirmDialog(`Iniciar uma chamada de vídeo com ${convTitle(c)}?`, 'Iniciar chamada'))) return;
-    try {
-      const message = await api.post(`/api/conversations/${c.id}/call`);
-      window.open(message.body, '_blank', 'noopener');
-    } catch (err) {
-      toast(err.message, 'error');
-    }
+  $('#ext-btn').addEventListener('click', () => {
+    const peer = convPeer(state.convs.get(state.activeId));
+    if (peer?.extension) copyExtension(peer);
   });
+
+  // Mensagens de voz
+  $('#mic-btn').addEventListener('click', startRecording);
+  $('#rec-send').addEventListener('click', () => stopRecording(true));
+  $('#rec-cancel').addEventListener('click', () => stopRecording(false));
 
   $('#chat-menu-btn').addEventListener('click', (e) => {
     const c = state.convs.get(state.activeId);
@@ -2443,11 +2710,18 @@ function bindApp() {
 
   // Mensagens
   const box = $('#messages');
+  box.addEventListener('input', (e) => {
+    if (e.target.matches('.voice-seek')) seekVoice(e.target.closest('.voice'), Number(e.target.value));
+  });
   box.addEventListener('scroll', () => {
     box.atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
     loadOlder();
   });
   box.addEventListener('click', (e) => {
+    const vp = e.target.closest('[data-voice-play]');
+    if (vp) return toggleVoice(vp.closest('.voice'));
+    const vs = e.target.closest('[data-voice-speed]');
+    if (vs) return cycleVoiceSpeed();
     const view = e.target.closest('[data-view]');
     if (view) {
       e.preventDefault();

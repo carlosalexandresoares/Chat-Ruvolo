@@ -200,3 +200,60 @@ test('ações de mensagem: reagir, fixar, favoritar, encaminhar, apagar, denunci
     assert.equal((await alex('PUT', `/api/messages/${own.id}/reaction`, { emoji: '👍' })).status, 400);
   });
 });
+
+test('ramal único e mensagens de voz', { skip }, async (t) => {
+  const alexLogin = await login('alex@ruvolo.com');
+  const marinaLogin = await login('marina@ruvolo.com');
+  const alex = client(alexLogin.cookie);
+  const marina = client(marinaLogin.cookie);
+  const users = (await alex('GET', '/api/users')).data;
+  const felipe = users.find((u) => u.email === 'felipe@ruvolo.com');
+  const ext = String(Date.now()).slice(-7);
+
+  await t.test('admin define o ramal; o ramal aparece para todos', async () => {
+    const r = await alex('PATCH', `/api/admin/users/${felipe.id}`, { extension: ` ${ext} ` });
+    assert.equal(r.status, 200);
+    assert.equal(r.data.extension, ext);
+    const seen = (await marina('GET', '/api/users')).data.find((u) => u.id === felipe.id);
+    assert.equal(seen.extension, ext);
+  });
+
+  await t.test('o ramal é único e só aceita números', async () => {
+    const dup = await marina('PATCH', '/api/me', { extension: ext });
+    assert.equal(dup.status, 409);
+    assert.match(dup.data.error, /Felipe/);
+    assert.equal((await alex('POST', '/api/admin/users', { name: 'Outro', email: `o.${Date.now()}@ruvolo.com`, extension: ext })).status, 409);
+    assert.equal((await marina('PATCH', '/api/me', { extension: '12a' })).status, 400);
+  });
+
+  await t.test('a própria pessoa troca e remove o seu ramal', async () => {
+    const mine = String(Number(ext) + 1);
+    assert.equal((await marina('PATCH', '/api/me', { extension: mine })).data.user.extension, mine);
+    assert.equal((await marina('PATCH', '/api/me', { extension: '' })).data.user.extension, '');
+    // Remover o ramal libera o número para outra pessoa
+    assert.equal((await alex('PATCH', `/api/admin/users/${felipe.id}`, { extension: '' })).data.extension, '');
+    assert.equal((await marina('PATCH', '/api/me', { extension: ext })).data.user.extension, ext);
+    await marina('PATCH', '/api/me', { extension: '' });
+  });
+
+  await t.test('mensagem de voz guarda a duração e toca no navegador', async () => {
+    const conv = (await marina('POST', '/api/conversations/direct', { userId: felipe.id })).data;
+    const fd = new FormData();
+    fd.append('duration', '7.4');
+    fd.append('file', new Blob([Buffer.from('1a45dfa3', 'hex'), Buffer.alloc(200)], { type: 'audio/webm;codecs=opus' }), 'Áudio.webm');
+    const res = await fetch(`${BASE}/api/conversations/${conv.id}/attachments`, { method: 'POST', headers: { Cookie: marinaLogin.cookie }, body: fd });
+    assert.equal(res.status, 201);
+    const msg = await res.json();
+    assert.equal(msg.attachment.mime, 'audio/webm');
+    assert.equal(msg.attachment.duration, 7);
+    const file = await fetch(BASE + msg.attachment.url, { headers: { Cookie: marinaLogin.cookie } });
+    assert.equal(file.headers.get('content-type'), 'audio/webm');
+    assert.match(file.headers.get('content-disposition'), /^inline/);
+  });
+
+  await t.test('videochamada foi removida', async () => {
+    const conv = (await marina('POST', '/api/conversations/direct', { userId: felipe.id })).data;
+    assert.equal((await marina('POST', `/api/conversations/${conv.id}/call`)).status, 404);
+    assert.equal('videoCall' in (await marina('GET', '/api/auth/me')).data.config, false);
+  });
+});
