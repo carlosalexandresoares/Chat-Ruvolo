@@ -869,8 +869,13 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
   const list = state.messages.get(id);
   const sameConv = box.dataset.conv === String(id);
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
-  const prevHeight = box.scrollHeight;
   const prevTop = box.scrollTop;
+  const prevHeight = box.scrollHeight;
+  // Mensagem visível no topo: depois de inserir as antigas, ela precisa continuar no mesmo lugar
+  const boxTop = box.getBoundingClientRect().top;
+  const anchor = prepend ? [...box.children].find((n) => n.dataset.key?.startsWith('m-') && n.getBoundingClientRect().bottom > boxTop) : null;
+  const anchorKey = anchor?.dataset.key;
+  const anchorY = anchor?.getBoundingClientRect().top;
 
   const q = U.norm(state.msgQuery);
   const msgs = q ? list.filter((m) => m.type !== 'system' && U.norm(`${m.body} ${m.attachment?.name || ''}`).includes(q)) : list;
@@ -914,15 +919,26 @@ function renderMessages({ toBottom = false, prepend = false } = {}) {
   updateTicks(msgs, nodes, keyOf);
 
   const stick = toBottom || (nearBottom && !prepend);
-  if (prepend) box.scrollTop = box.scrollHeight - prevHeight + prevTop;
-  else if (stick) box.scrollTop = box.scrollHeight;
-  else box.scrollTop = prevTop;
+  if (prepend) {
+    // Corrige só a diferença: se o navegador já manteve a posição, não mexe
+    // (mexer à toa atrapalha a rolagem suave da rodinha do mouse).
+    // (a mensagem pode ter sido redesenhada; por isso procura pela chave)
+    const now = anchorKey && [...box.children].find((n) => n.dataset.key === anchorKey);
+    const diff = now ? now.getBoundingClientRect().top - anchorY : box.scrollHeight - prevHeight;
+    if (Math.abs(diff) > 1) box.scrollTop += diff;
+  } else if (stick) {
+    box.scrollTop = box.scrollHeight;
+    box.atBottom = true;
+  } else box.scrollTop = prevTop;
 
-  if (stick) {
-    $$('img', box).forEach((img) => {
-      if (!img.complete) img.addEventListener('load', () => (box.scrollTop = box.scrollHeight), { once: true });
-    });
-  }
+  // Imagens que terminam de carregar só puxam para o fim se a pessoa ainda estiver lá
+  $$('img', box).forEach((img) => {
+    if (img.complete || img.waitingScroll) return;
+    img.waitingScroll = true;
+    img.addEventListener('load', () => {
+      if (box.atBottom && box.dataset.conv === String(state.activeId)) box.scrollTop = box.scrollHeight;
+    }, { once: true });
+  });
 }
 
 /** Atualiza só os ícones de enviado/entregue/lido. */
@@ -2427,7 +2443,10 @@ function bindApp() {
 
   // Mensagens
   const box = $('#messages');
-  box.addEventListener('scroll', () => loadOlder());
+  box.addEventListener('scroll', () => {
+    box.atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 140;
+    loadOlder();
+  });
   box.addEventListener('click', (e) => {
     const view = e.target.closest('[data-view]');
     if (view) {

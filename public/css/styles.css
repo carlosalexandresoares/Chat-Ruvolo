@@ -533,7 +533,7 @@ input:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(27, 116, 
 .file-dl svg { width: 19px; height: 19px; }
 
 .msg-img { display: block; margin: 4px -8px 4px -10px; border-radius: 12px; overflow: hidden; background: var(--hover); }
-.msg-img img { display: block; max-width: 100%; width: 340px; max-height: 360px; object-fit: cover; }
+.msg-img img { display: block; max-width: 100%; width: 340px; height: auto; aspect-ratio: 4 / 3; object-fit: cover; }
 
 .progress { height: 4px; border-radius: 4px; background: rgba(16, 40, 36, 0.1); overflow: hidden; margin-top: 6px; }
 .progress > span { display: block; height: 100%; width: 0; background: var(--primary); transition: width 0.2s; }
