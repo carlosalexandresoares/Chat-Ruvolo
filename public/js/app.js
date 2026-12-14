@@ -111,11 +111,20 @@ function bindAuth() {
 
 async function startApp(user) {
   state.me = user;
+  // No app do celular, confere primeiro se a pessoa foi liberada
+  if (IN_APP) {
+    await loadAppStatus();
+    if (!state.app?.allowedInApp) {
+      $('#auth').classList.add('hidden');
+      return;
+    }
+  }
   const [users, convs] = await Promise.all([api.get('/api/users'), api.get('/api/conversations')]);
   if (!state.config.maxUploadMb) state.config = (await api.get('/api/auth/me')).config;
   setUsers(users);
   state.convs = new Map(convs.map((c) => [c.id, c]));
   loadStarred();
+  if (!IN_APP) loadAppStatus();
 
   $('#auth').classList.add('hidden');
   $('#app').classList.remove('hidden');
@@ -161,6 +170,7 @@ function connectSocket() {
   socket.on('user:deleted', onUserDeleted);
   socket.on('message:updated', onMessageUpdated);
   socket.on('pins:updated', onPinsUpdated);
+  socket.on('app:changed', loadAppStatus);
   socket.on('star:updated', ({ messageId, starred }) => {
     if (starred) state.starred.add(messageId);
     else state.starred.delete(messageId);
@@ -1455,6 +1465,70 @@ function openViewer(msgId) {
 }
 
 /* ==========================================================================
+ * Aplicativo para celular
+ * ======================================================================== */
+const IN_APP = navigator.userAgent.includes('RuvoloApp');
+
+async function logout() {
+  await api.post('/api/auth/logout').catch(() => {});
+  location.hash = '';
+  location.reload();
+}
+
+async function loadAppStatus() {
+  try {
+    state.app = await api.get('/api/app/status');
+  } catch {
+    state.app = null;
+    return;
+  }
+  // Dentro do app: quem não foi liberado não usa o chat por ele
+  $('#app-blocked')?.remove();
+  if (IN_APP && !state.app.allowedInApp) {
+    const el = document.createElement('div');
+    el.id = 'app-blocked';
+    el.className = 'app-blocked';
+    el.innerHTML = `<div class="app-blocked-card"><div class="app-ic">${icons.smartphone}</div>
+      <h2>Acesso pelo aplicativo não liberado</h2>
+      <p>O administrador ainda não liberou o aplicativo para a sua conta. Você continua podendo usar o chat pelo navegador.</p>
+      <button class="btn primary" data-retry>Verificar novamente</button>
+      <button class="btn ghost" data-logout>Sair da conta</button></div>`;
+    el.querySelector('[data-retry]').addEventListener('click', async () => {
+      await loadAppStatus();
+      if (state.app?.allowedInApp) location.reload();
+      else toast('Seu acesso pelo aplicativo ainda não foi liberado.');
+    });
+    el.querySelector('[data-logout]').addEventListener('click', logout);
+    document.body.append(el);
+  }
+}
+
+function openAppDownload() {
+  const a = state.app;
+  if (!a?.available) return toast('O download do aplicativo não está liberado para você.', 'error');
+  const android = /android/i.test(navigator.userAgent);
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  openModal(
+    'Aplicativo para celular',
+    `<div class="app-download">
+      <div class="app-download-hero"><img src="/img/icon.svg" alt="" width="64" height="64">
+        <div><strong>Ruvolo • Conexão Interna</strong><span>Android${a.versionName ? ` • versão ${U.esc(a.versionName)}` : ''} • ${U.fileSize(a.size)}</span></div></div>
+      ${ios ? '<p class="app-note">O aplicativo está disponível apenas para <strong>Android</strong>. No iPhone, continue usando o chat pelo navegador (Safari).</p>' : ''}
+      ${!android && !ios ? '<p class="app-note">Abra o chat <strong>no navegador do seu celular Android</strong>, entre com sua conta e baixe por lá. Se preferir, baixe aqui e envie o arquivo para o celular.</p>' : ''}
+      <a class="btn primary app-download-btn" href="/api/app/android" download="Ruvolo-Chat.apk">${icons.download}Baixar o aplicativo (Android)</a>
+      <ol class="app-steps">
+        <li>Toque no arquivo <strong>Ruvolo-Chat.apk</strong> quando o download terminar.</li>
+        <li>Se o Android pedir, permita <strong>“instalar apps desta fonte”</strong> para o navegador.</li>
+        <li>Toque em <strong>Instalar</strong> e depois abra o app <strong>Ruvolo</strong>.</li>
+        <li>Entre com o mesmo e-mail e senha do chat.</li>
+      </ol>
+      <p class="muted app-small">Este app é de uso interno da Ruvolo e não está na Play Store. Por isso o Android pede essa confirmação.</p>
+    </div>`,
+    { width: 460 },
+  );
+}
+
+/* ==========================================================================
  * Ramal
  * ======================================================================== */
 const personSub = (u) => [u.department || (u.extension ? '' : u.email), u.extension ? `Ramal ${u.extension}` : ''].filter(Boolean).join(' • ');
@@ -2609,6 +2683,7 @@ function bindApp() {
       { text: 'Editar perfil', icon: 'user', action: openProfileModal },
       { text: 'Mensagens favoritas', icon: 'star', action: openStarred },
       { text: 'Lista de ramais', icon: 'phone', action: openExtensions },
+      ...(state.app?.available && !IN_APP ? [{ text: 'Baixar app para celular', icon: 'smartphone', action: openAppDownload }] : []),
       { text: 'Aparência', icon: 'palette', action: openAppearance },
       { text: 'Nova conversa', icon: 'chat', action: () => openNewChat() },
       { text: 'Novo grupo', icon: 'users', action: () => openNewChat('group') },
@@ -2618,11 +2693,7 @@ function bindApp() {
         text: 'Sair',
         icon: 'logout',
         danger: true,
-        action: async () => {
-          await api.post('/api/auth/logout').catch(() => {});
-          location.hash = '';
-          location.reload();
-        },
+        action: logout,
       },
     ];
     openMenu(e.currentTarget, items);

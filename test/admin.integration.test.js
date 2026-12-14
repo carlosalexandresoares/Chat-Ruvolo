@@ -2,6 +2,7 @@
  * Testes de integração do painel do administrador e das respostas a mensagens.
  * Mesmas regras de api.integration.test.js: rode contra um servidor de TESTE com SEED_DEMO=true:
  *   RUVOLO_TEST_URL=http://localhost:3999 npm test
+ * (com muitos testes, suba o servidor de teste com LOGIN_RATE_LIMIT=200)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -255,5 +256,82 @@ test('ramal único e mensagens de voz', { skip }, async (t) => {
     const conv = (await marina('POST', '/api/conversations/direct', { userId: felipe.id })).data;
     assert.equal((await marina('POST', `/api/conversations/${conv.id}/call`)).status, 404);
     assert.equal('videoCall' in (await marina('GET', '/api/auth/me')).data.config, false);
+  });
+});
+
+test('aplicativo para celular: liberar e escolher quem pode baixar', { skip }, async (t) => {
+  const alexLogin = await login('alex@ruvolo.com');
+  const marinaLogin = await login('marina@ruvolo.com');
+  const felipeLogin = await login('felipe@ruvolo.com');
+  const alex = client(alexLogin.cookie);
+  const marina = client(marinaLogin.cookie);
+  const felipe = client(felipeLogin.cookie);
+  const marinaId = (await marina('GET', '/api/auth/me')).data.user.id;
+  const inApp = (cookie, path) => fetch(BASE + path, { headers: { Cookie: cookie, 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) RuvoloApp/1.0' } });
+  // "APK" de teste: ZIP com AndroidManifest.xml
+  const apk = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('AndroidManifest.xml'), Buffer.alloc(4000, 7)]);
+  const sendApk = (cookie, buffer, name = 'app.apk') => {
+    const fd = new FormData();
+    fd.append('versionName', '1.0.0');
+    fd.append('file', new Blob([buffer]), name);
+    return fetch(`${BASE}/api/admin/app/apk`, { method: 'POST', headers: { Cookie: cookie }, body: fd });
+  };
+
+  await t.test('só administradores configuram o app', async () => {
+    assert.equal((await marina('GET', '/api/admin/app')).status, 403);
+    assert.equal((await sendApk(marinaLogin.cookie, apk)).status, 403);
+  });
+
+  await t.test('desligado: ninguém baixa', async () => {
+    await alex('PUT', '/api/admin/app', { enabled: false, allowAll: false });
+    assert.equal((await marina('GET', '/api/app/status')).data.available, false);
+    assert.equal((await marina('GET', '/api/app/android')).status, 403);
+  });
+
+  await t.test('admin publica o APK (e recusa arquivo que não é APK)', async () => {
+    assert.equal((await sendApk(alexLogin.cookie, Buffer.alloc(5000, 1), 'foto.apk')).status, 400);
+    const res = await sendApk(alexLogin.cookie, apk);
+    assert.equal(res.status, 201);
+    const info = await res.json();
+    assert.equal(info.release.size, apk.length);
+    assert.equal(info.release.versionName, '1.0.0');
+  });
+
+  await t.test('liberado só para quem foi escolhido', async () => {
+    await alex('PUT', '/api/admin/app', { enabled: true, allowAll: false });
+    await alex('PUT', `/api/admin/users/${marinaId}/app-access`, { allowed: true });
+    const status = (await marina('GET', '/api/app/status')).data;
+    assert.equal(status.available, true);
+    assert.equal(status.versionName, '1.0.0');
+    const dl = await fetch(`${BASE}/api/app/android`, { headers: { Cookie: marinaLogin.cookie } });
+    assert.equal(dl.status, 200);
+    assert.equal(dl.headers.get('content-type'), 'application/vnd.android.package-archive');
+    assert.ok(Buffer.from(await dl.arrayBuffer()).equals(apk));
+    // Felipe não foi escolhido
+    assert.equal((await felipe('GET', '/api/app/status')).data.available, false);
+    assert.equal((await felipe('GET', '/api/app/android')).status, 403);
+  });
+
+  await t.test('quem não foi liberado não usa o chat pelo app', async () => {
+    const blocked = await inApp(felipeLogin.cookie, '/api/conversations');
+    assert.equal(blocked.status, 403);
+    assert.equal((await blocked.json()).code, 'APP_BLOCKED');
+    assert.equal((await inApp(felipeLogin.cookie, '/api/app/status')).status, 200);
+    assert.equal((await inApp(marinaLogin.cookie, '/api/conversations')).status, 200);
+    // No navegador, Felipe continua usando normalmente
+    assert.equal((await felipe('GET', '/api/conversations')).status, 200);
+  });
+
+  await t.test('"todos os colaboradores" libera para qualquer conta ativa', async () => {
+    await alex('PUT', '/api/admin/app', { allowAll: true });
+    assert.equal((await felipe('GET', '/api/app/status')).data.available, true);
+  });
+
+  await t.test('desligar bloqueia todo mundo de novo', async () => {
+    await alex('PUT', '/api/admin/app', { enabled: false });
+    assert.equal((await marina('GET', '/api/app/status')).data.available, false);
+    assert.equal((await inApp(marinaLogin.cookie, '/api/conversations')).status, 403);
+    await alex('PUT', '/api/admin/app', { allowAll: false });
+    await alex('PUT', `/api/admin/users/${marinaId}/app-access`, { allowed: false });
   });
 });

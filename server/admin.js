@@ -3,7 +3,9 @@ import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { config } from './config.js';
 import * as chat from './chat.js';
+import multer from 'multer';
 import { broadcast, disconnectUser, isOnline, emitToUser, emitToUsers } from './realtime.js';
+import * as mobileApp from './mobileApp.js';
 
 /**
  * Painel do administrador: gestão de contas e exportação de conversas.
@@ -29,6 +31,7 @@ adminRouter.use((req, res, next) => {
 function adminUser(row) {
   return {
     ...chat.publicUser(row.user, isOnline(row.user.id)),
+    appAccess: row.user.appAccess,
     createdAt: row.createdAt,
     messageCount: row.messageCount,
     lastMessageAt: row.lastMessageAt,
@@ -345,4 +348,43 @@ adminRouter.get('/users/:id/export', async (req, res) => {
   res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
   res.setHeader('Cache-Control', 'no-store');
   res.send(content);
+});
+
+/* ----------------------------------------------------------------------------
+ * Aplicativo para celular
+ * ------------------------------------------------------------------------- */
+const appSummary = (s) => ({
+  enabled: s.enabled,
+  allowAll: s.allowAll,
+  release: s.fileSize ? { versionName: s.versionName, size: s.fileSize, sha256: s.sha256, uploadedAt: s.uploadedAt } : null,
+});
+
+adminRouter.get('/app', async (req, res) => {
+  res.json(appSummary(await mobileApp.getSettings()));
+});
+
+adminRouter.put('/app', async (req, res) => {
+  const settings = await mobileApp.updateSettings({ enabled: req.body?.enabled, allowAll: req.body?.allowAll });
+  broadcast('app:changed', {});
+  console.log(`[admin] ${req.user.email} alterou o aplicativo: liberado=${settings.enabled}, todos=${settings.allowAll}`);
+  res.json(appSummary(settings));
+});
+
+adminRouter.put('/users/:id/app-access', async (req, res) => {
+  const target = await targetUser(req);
+  const user = await chat.setAppAccess(target.id, Boolean(req.body?.allowed));
+  emitToUser(user.id, 'app:changed', {});
+  res.json({ id: user.id, appAccess: user.appAccess });
+});
+
+const apkUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: mobileApp.MAX_APK_MB * 1024 * 1024, files: 1 } });
+
+adminRouter.post('/app/apk', apkUpload.single('file'), async (req, res) => {
+  if (!req.file) fail(400, 'Selecione o arquivo .apk do aplicativo.');
+  if (!mobileApp.looksLikeApk(req.file.buffer)) fail(400, 'O arquivo enviado não é um aplicativo Android (.apk).');
+  const versionName = str(req.body?.versionName, 40);
+  const settings = await mobileApp.saveApk({ buffer: req.file.buffer, versionName, uploadedById: req.user.id });
+  broadcast('app:changed', {});
+  console.log(`[admin] ${req.user.email} publicou o aplicativo ${versionName || '(sem versão)'} (${req.file.size} bytes)`);
+  res.status(201).json(appSummary(settings));
 });

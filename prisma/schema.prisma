@@ -49,6 +49,8 @@ model User {
   department           String               @default("") @db.VarChar(60)
   /// Ramal telefônico (único entre os colaboradores)
   extension            String?              @unique @db.VarChar(10)
+  /// Pode baixar e usar o aplicativo para celular
+  appAccess            Boolean              @default(false)
   status               UserStatus           @default(AVAILABLE)
   color                String               @db.VarChar(9)
   active               Boolean              @default(true)
@@ -205,4 +207,21 @@ model MessageReport {
 
   @@index([resolvedAt, createdAt])
   @@map("message_reports")
+}
+
+/// Aplicativo para celular (uma única linha, id = 1)
+model MobileApp {
+  id           Int       @id @default(1)
+  enabled      Boolean   @default(false)
+  /// true: todos os colaboradores podem baixar; false: só quem tem users.appAccess
+  allowAll     Boolean   @default(false)
+  versionName  String?   @db.VarChar(40)
+  fileSize     Int?
+  sha256       String?   @db.VarChar(64)
+  apk          Bytes?
+  uploadedAt   DateTime?
+  uploadedById Int?
+  updatedAt    DateTime  @default(now()) @updatedAt
+
+  @@map("mobile_app")
 }

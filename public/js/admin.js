@@ -8,6 +8,8 @@ let users = [];
 const view = { query: '', filter: 'all', tab: 'users' };
 let reports = [];
 let openReports = 0;
+let appInfo = null; // { enabled, allowAll, release }
+const appView = { query: '' };
 
 const $ = (sel, el = root) => el.querySelector(sel);
 
@@ -53,6 +55,7 @@ function setTab(tab) {
   root.querySelectorAll('[data-tab]').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
   root.querySelectorAll('[data-pane]').forEach((p) => p.classList.toggle('hidden', p.dataset.pane !== tab));
   if (tab === 'reports') loadReports();
+  if (tab === 'app') loadApp();
 }
 
 function renderReports() {
@@ -140,8 +143,40 @@ function build() {
       <nav class="admin-tabs">
         <button data-tab="users" class="active">${icons.users}Usuários</button>
         <button data-tab="reports">${icons.flag}Denúncias <span class="badge hidden" data-count></span></button>
+        <button data-tab="app">${icons.smartphone}Aplicativo</button>
       </nav>
       <div class="report-list hidden" data-pane="reports"></div>
+      <div class="app-pane hidden" data-pane="app">
+        <section class="app-card">
+          <div class="app-card-head">
+            <div class="app-ic">${icons.smartphone}</div>
+            <div class="app-card-text"><h2>Aplicativo para celular (Android)</h2>
+              <p>Quando liberado, quem tiver permissão vê <strong>“Baixar app para celular”</strong> no menu do chat. Quem não tiver permissão não consegue baixar nem usar o app.</p></div>
+            <button type="button" class="app-switch" data-app-enabled role="switch" aria-label="Liberar o aplicativo"><span class="switch"></span><span class="app-switch-label"></span></button>
+          </div>
+        </section>
+        <section class="app-card">
+          <h3>Versão publicada</h3>
+          <div class="app-release"></div>
+          <form class="app-upload">
+            <label class="app-file">${icons.upload}<span data-file-name>Escolher arquivo .apk</span><input type="file" name="file" accept=".apk,application/vnd.android.package-archive" hidden></label>
+            <input name="versionName" maxlength="40" placeholder="Versão (ex.: 1.0.0)" aria-label="Versão">
+            <button class="btn primary" type="submit">Publicar versão</button>
+            <div class="progress hidden"><span></span></div>
+          </form>
+        </section>
+        <section class="app-card">
+          <h3>Quem pode baixar</h3>
+          <div class="radio-list app-who">
+            <label><input type="radio" name="app-who" value="all"> <span><strong>Todos os colaboradores</strong><small>Qualquer pessoa com conta ativa</small></span></label>
+            <label><input type="radio" name="app-who" value="chosen"> <span><strong>Somente as pessoas escolhidas</strong><small>Marque abaixo quem pode baixar</small></span></label>
+          </div>
+          <div class="app-people">
+            <div class="app-people-head"><div class="search">${icons.search}<input type="search" data-app-search placeholder="Buscar pessoa" autocomplete="off" aria-label="Buscar pessoa"></div><span class="app-count"></span></div>
+            <ul class="app-people-list"></ul>
+          </div>
+        </section>
+      </div>
       <div data-pane="users" style="display:contents">
       <div class="admin-stats"></div>
       <div class="admin-tools">
@@ -169,6 +204,9 @@ function build() {
   root.addEventListener('click', (e) => {
     const tab = e.target.closest('[data-tab]');
     if (tab) return setTab(tab.dataset.tab);
+    if (e.target.closest('[data-app-enabled]')) return saveApp({ enabled: !appInfo?.enabled });
+    const grant = e.target.closest('[data-grant]');
+    if (grant) return setAppAccess(Number(grant.dataset.grant), !grant.querySelector('.switch').classList.contains('on'));
     const resolve = e.target.closest('[data-resolve]');
     if (resolve) return resolveReport(Number(resolve.dataset.resolve), resolve.dataset.action);
     const act = e.target.closest('[data-act]');
@@ -184,6 +222,17 @@ function build() {
     if (act.dataset.act === 'new') openUserForm();
     if (act.dataset.act === 'edit' && user) openUserForm(user);
     if (act.dataset.act === 'more' && user) openRowMenu(act, user);
+  });
+  root.addEventListener('change', (e) => {
+    if (e.target.name === 'app-who') saveApp({ allowAll: e.target.value === 'all' });
+    if (e.target.matches('.app-upload input[type=file]')) {
+      $('[data-file-name]').textContent = e.target.files[0]?.name || 'Escolher arquivo .apk';
+    }
+  });
+  $('.app-upload').addEventListener('submit', uploadApk);
+  $('[data-app-search]').addEventListener('input', (e) => {
+    appView.query = e.target.value;
+    renderAppPeople();
   });
   $('[data-search]').addEventListener('input', (e) => {
     view.query = e.target.value;
@@ -521,4 +570,105 @@ async function openExport(u) {
       button.disabled = false;
     }
   });
+}
+
+/* ----------------------------------------------------------------------------
+ * Aplicativo para celular
+ * ------------------------------------------------------------------------- */
+async function loadApp() {
+  try {
+    appInfo = await ctx.api.get('/api/admin/app');
+    renderApp();
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  }
+}
+
+async function saveApp(changes) {
+  try {
+    appInfo = await ctx.api.put('/api/admin/app', changes);
+    renderApp();
+    if (changes.enabled !== undefined) ctx.toast(appInfo.enabled ? 'Aplicativo liberado.' : 'Aplicativo desativado: ninguém consegue baixar nem usar.');
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+    renderApp();
+  }
+}
+
+async function setAppAccess(id, allowed) {
+  const u = users.find((x) => x.id === id);
+  try {
+    const res = await ctx.api.put(`/api/admin/users/${id}/app-access`, { allowed });
+    if (u) u.appAccess = res.appAccess;
+    renderAppPeople();
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  }
+}
+
+async function uploadApk(e) {
+  e.preventDefault();
+  const form = e.currentTarget;
+  const file = form.elements.file.files[0];
+  if (!file) return ctx.toast('Escolha o arquivo .apk do aplicativo.', 'error');
+  const button = form.querySelector('button[type=submit]');
+  const bar = form.querySelector('.progress');
+  const data = new FormData();
+  data.append('versionName', form.elements.versionName.value.trim());
+  data.append('file', file, file.name);
+  button.disabled = true;
+  bar.classList.remove('hidden');
+  try {
+    appInfo = await ctx.api.upload('/api/admin/app/apk', data, (p) => (bar.firstElementChild.style.width = `${Math.round(p * 100)}%`));
+    form.reset();
+    $('[data-file-name]').textContent = 'Escolher arquivo .apk';
+    renderApp();
+    ctx.toast('Nova versão do aplicativo publicada.');
+  } catch (err) {
+    ctx.toast(err.message, 'error');
+  } finally {
+    button.disabled = false;
+    bar.classList.add('hidden');
+    bar.firstElementChild.style.width = '0%';
+  }
+}
+
+function renderApp() {
+  if (!appInfo) return;
+  const { U } = ctx;
+  const sw = $('[data-app-enabled]');
+  sw.querySelector('.switch').classList.toggle('on', appInfo.enabled);
+  sw.setAttribute('aria-checked', String(appInfo.enabled));
+  sw.querySelector('.app-switch-label').textContent = appInfo.enabled ? 'Liberado' : 'Desativado';
+  sw.classList.toggle('on', appInfo.enabled);
+
+  const r = appInfo.release;
+  $('.app-release').innerHTML = r
+    ? `<div class="app-release-row"><strong>${U.esc(r.versionName || 'Sem número de versão')}</strong>
+        <span>${U.fileSize(r.size)} • publicada em ${new Date(r.uploadedAt).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}</span>
+        <small title="Código de verificação (SHA-256)">SHA-256: ${U.esc(r.sha256)}</small></div>`
+    : '<p class="muted">Nenhuma versão publicada ainda. Envie o arquivo .apk do aplicativo para liberar o download.</p>';
+
+  root.querySelectorAll('[name=app-who]').forEach((radio) => (radio.checked = radio.value === (appInfo.allowAll ? 'all' : 'chosen')));
+  $('.app-people').classList.toggle('disabled', appInfo.allowAll);
+  renderAppPeople();
+}
+
+function renderAppPeople() {
+  if (!appInfo) return;
+  const { U, avatarHtml } = ctx;
+  const q = U.norm(appView.query);
+  const list = users.filter((u) => u.active && (!q || U.norm(`${u.name} ${u.email} ${u.department}`).includes(q)));
+  const granted = users.filter((u) => u.active && u.appAccess).length;
+  $('.app-count').textContent = appInfo.allowAll ? 'Todos liberados' : `${granted} ${granted === 1 ? 'pessoa liberada' : 'pessoas liberadas'}`;
+  $('.app-people-list').innerHTML = list.length
+    ? list
+        .map((u) => {
+          const on = appInfo.allowAll || u.appAccess;
+          return `<li>${avatarHtml({ name: u.name, color: u.color, size: 38 })}
+            <div class="member-info"><strong>${U.esc(u.name)}</strong><small>${U.esc(u.department || u.email)}</small></div>
+            <button type="button" class="app-switch" data-grant="${u.id}" role="switch" aria-checked="${on}" aria-label="Permitir que ${U.esc(u.name)} baixe o app" ${appInfo.allowAll ? 'disabled' : ''}><span class="switch ${on ? 'on' : ''}"></span></button></li>`;
+        })
+        .join('')
+    : '<li class="admin-empty">Ninguém encontrado.</li>';
 }

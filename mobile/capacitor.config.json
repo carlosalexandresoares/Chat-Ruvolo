@@ -1,0 +1,16 @@
+{
+  "appId": "br.com.ruvolo.chat",
+  "appName": "Ruvolo",
+  "webDir": "www",
+  "appendUserAgent": "RuvoloApp/1.0",
+  "backgroundColor": "#1b7471",
+  "server": {
+    "url": "https://ruvolo-chat.onrender.com",
+    "androidScheme": "https",
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  }
+}

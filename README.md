@@ -20,6 +20,7 @@ Chat corporativo interno (no estilo WhatsApp) para os colaboradores da Ruvolo tr
 - **Mensagens de voz**: gravar pelo botão de microfone e ouvir com velocidade 1x, 1,5x ou 2x.
 - **Ramal** de cada colaborador (único), visível na conversa, nos dados do contato e na **lista de ramais**.
 - **Menu da mensagem** (como no WhatsApp): reagir, copiar, baixar, encaminhar, fixar, favoritar, denunciar e apagar.
+- **Aplicativo Android** opcional: o administrador liga ou desliga, publica o APK e escolhe quem pode baixar (todos ou pessoas escolhidas), na aba **Aplicativo** do painel.
 - **Visualizador de imagens** em tela cheia, com zoom e navegação entre as fotos da conversa.
 
 ## Tecnologias
@@ -88,6 +89,27 @@ RUVOLO_TEST_URL=http://localhost:3999 npm test      # + integração (servidor c
 ```
 
 Os testes de integração criam grupos, mensagens e contas: rode-os somente contra um banco de teste recém-criado com `SEED_DEMO=true`.
+
+## Aplicativo Android
+
+O app fica em `mobile/` (Capacitor 8). Ele **abre o chat publicado no servidor**, então toda melhoria no site chega ao app sem precisar reinstalar. Microfone (mensagens de voz), anexos e downloads funcionam dentro do app.
+
+**Quem pode usar:** no **Painel do administrador > Aplicativo**, ligue o app, publique o arquivo `.apk` e escolha "Todos os colaboradores" ou marque as pessoas. Quem foi liberado vê **Baixar app para celular** no menu do chat. Quem não foi liberado não baixa o APK e, se abrir um app recebido de outra pessoa, vê "Acesso pelo aplicativo não liberado".
+
+**Gerar o APK** (requer JDK 21 e Android SDK com API 36):
+
+```bash
+cd mobile
+npm ci
+# Endereço do chat que o app vai abrir (precisa ser HTTPS). Sem a variável, usa o Render.
+RUVOLO_SERVER_URL=https://chat.ruvolo.com.br JAVA_HOME=/caminho/do/jdk-21 node build-apk.js
+```
+
+O APK sai em `mobile/dist/`. Publique-o no painel. Para uma versão nova, aumente `versionCode` e `versionName` em `mobile/android/app/build.gradle`. Ao mudar o chat para outro endereço (ex.: o servidor interno), gere um APK novo com o novo `RUVOLO_SERVER_URL`.
+
+**Chave de assinatura:** o Android só atualiza o app se a versão nova tiver a **mesma assinatura**. A chave fica **fora do repositório**, em `%USERPROFILE%/.ruvolo-android/` (`ruvolo-release.jks` e `keystore.properties`). Faça uma cópia de segurança dessas duas peças; se forem perdidas, cada pessoa terá de desinstalar e instalar o app de novo.
+
+Ainda não incluído: notificações com o app fechado (exige Firebase) e versão para iPhone (exige Mac e conta de desenvolvedor Apple).
 
 ## Estrutura
 

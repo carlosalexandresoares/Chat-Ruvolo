@@ -75,6 +75,8 @@ export async function assertExtensionFree(extension, exceptUserId = null) {
   }
 }
 
+export const setAppAccess = (id, allowed) => prisma.user.update({ where: { id }, data: { appAccess: allowed } });
+
 export function publicUser(u, online = false) {
   return {
     id: u.id,

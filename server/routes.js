@@ -8,6 +8,7 @@ import * as chat from './chat.js';
 import { saveAttachment, openAttachment } from './storage.js';
 import { emitToUser, emitToUsers, broadcast, isOnline, broadcastPresence } from './realtime.js';
 import { adminRouter } from './admin.js';
+import * as mobileApp from './mobileApp.js';
 
 export const api = express.Router();
 
@@ -32,6 +33,8 @@ const MAX_MESSAGE = 4000;
 const toPublic = (u) => chat.publicUser(u, isOnline(u.id));
 
 // Limite de tentativas de login por IP (janela deslizante)
+// Padrão: 20 tentativas a cada 15 minutos por IP (LOGIN_RATE_LIMIT muda o número, ex.: nos testes)
+const LOGIN_LIMIT = Math.max(Number(process.env.LOGIN_RATE_LIMIT) || 20, 1);
 const attempts = new Map();
 function authLimiter(req, res, next) {
   const now = Date.now();
@@ -40,7 +43,7 @@ function authLimiter(req, res, next) {
     entry = { count: 0, reset: now + 15 * 60 * 1000 };
     attempts.set(req.ip, entry);
   }
-  if (++entry.count > 20) return res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos e tente novamente.' });
+  if (++entry.count > LOGIN_LIMIT) return res.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos e tente novamente.' });
   next();
 }
 setInterval(() => {
@@ -149,6 +152,35 @@ api.post('/me/password', async (req, res) => {
   const user = await chat.updateUser(req.user.id, { passwordHash: await bcrypt.hash(next, 10), endSessions: true });
   setSessionCookie(res, signToken(user));
   res.json({ ok: true });
+});
+
+/* ----- Aplicativo para celular ----- */
+api.get('/app/status', async (req, res) => {
+  res.set('Cache-Control', 'no-store').json(mobileApp.accessFor(req.user, await mobileApp.getSettings()));
+});
+
+api.get('/app/android', async (req, res) => {
+  const access = mobileApp.accessFor(req.user, await mobileApp.getSettings());
+  if (!access.available) fail(403, 'O download do aplicativo não está liberado para você.');
+  const apk = await mobileApp.readApk();
+  if (!apk) fail(404, 'Nenhuma versão do aplicativo foi publicada.');
+  const data = Buffer.from(apk.apk);
+  res.set({
+    'Content-Type': 'application/vnd.android.package-archive',
+    'Content-Length': String(data.length),
+    'Content-Disposition': 'attachment; filename="Ruvolo-Chat.apk"',
+    'Cache-Control': 'no-store',
+  });
+  res.end(data);
+});
+
+// Quem não foi liberado não usa o chat pelo app (mesmo que tenha recebido o arquivo de alguém)
+const APP_OPEN_PATHS = new Set(['/auth/me', '/auth/logout', '/app/status', '/config']);
+api.use(async (req, res, next) => {
+  if (!mobileApp.isAppRequest(req) || APP_OPEN_PATHS.has(req.path)) return next();
+  const { allowedInApp } = mobileApp.accessFor(req.user, await mobileApp.getSettings());
+  if (!allowedInApp) return res.status(403).json({ error: 'O acesso pelo aplicativo não está liberado para você.', code: 'APP_BLOCKED' });
+  next();
 });
 
 api.get('/users', async (req, res) => res.json((await chat.listUsers()).map(toPublic)));
@@ -442,7 +474,8 @@ api.get('/files/:id', async (req, res) => {
 export function errorHandler(err, req, res, _next) {
   if (res.headersSent) return res.destroy(err);
   if (err instanceof multer.MulterError) {
-    const message = err.code === 'LIMIT_FILE_SIZE' ? `O arquivo excede o limite de ${config.maxUploadMb} MB.` : 'Falha no envio do arquivo.';
+    const limit = req.originalUrl.includes('/admin/app/apk') ? mobileApp.MAX_APK_MB : config.maxUploadMb;
+    const message = err.code === 'LIMIT_FILE_SIZE' ? `O arquivo excede o limite de ${limit} MB.` : 'Falha no envio do arquivo.';
     return res.status(413).json({ error: message });
   }
   if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Requisição inválida.' });
