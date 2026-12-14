@@ -24,13 +24,17 @@ const config = {
   appName: 'Ruvolo',
   webDir: 'www',
   // Identifica o app para o servidor (controle de quem pode usar)
-  appendUserAgent: 'RuvoloApp/1.0',
+  appendUserAgent: `RuvoloApp/${require('./package.json').version}`,
   backgroundColor: '#1b7471',
   server: {
     url: origin,
     androidScheme: 'https',
     // Página mostrada se o servidor não puder ser acessado (sem internet, servidor fora do ar)
     errorPath: 'offline.html',
+  },
+  plugins: {
+    // Com o app aberto, o próprio chat avisa (som); a notificação do sistema é para o app em segundo plano ou fechado
+    PushNotifications: { presentationOptions: [] },
   },
   android: {
     allowMixedContent: false,

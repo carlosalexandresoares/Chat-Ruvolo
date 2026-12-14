@@ -28,6 +28,12 @@ const splash = (w, h) => {
   ${letter(w / 2, h / 2, s * 0.6)}</svg>`;
 };
 
+// Ícone da barra de notificações: o Android usa só o formato (branco sobre transparente)
+const statusIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+  <defs><mask id="m"><rect width="96" height="96" fill="#fff"/>
+  <text x="48" y="63" text-anchor="middle" font-family="Georgia, serif" font-weight="700" font-size="50" fill="#000">R</text></mask></defs>
+  <path mask="url(#m)" d="M48 6C24.8 6 6 23.4 6 45c0 9.6 3.7 18.4 9.9 25.2L12 88l18.6-8.3C35.9 82.5 41.8 84 48 84c23.2 0 42-17.4 42-39S71.2 6 48 6z" fill="#fff"/></svg>`;
+
 const densities = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 };
 
 (async () => {
@@ -38,6 +44,11 @@ const densities = { mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4 };
     await sharp(Buffer.from(legacy(false))).resize(icon, icon).png().toFile(path.join(dir, 'ic_launcher.png'));
     await sharp(Buffer.from(legacy(true))).resize(icon, icon).png().toFile(path.join(dir, 'ic_launcher_round.png'));
     await sharp(Buffer.from(foreground)).resize(fg, fg).png().toFile(path.join(dir, 'ic_launcher_foreground.png'));
+    // Ícone pequeno da notificação (silhueta branca, 24 dp)
+    const small = Math.round(24 * scale);
+    const drawable = path.join(res, `drawable-${name}`);
+    fs.mkdirSync(drawable, { recursive: true });
+    await sharp(Buffer.from(statusIcon)).resize(small, small).png().toFile(path.join(drawable, 'ic_stat_ruvolo.png'));
   }
   fs.writeFileSync(
     path.join(res, 'values/ic_launcher_background.xml'),

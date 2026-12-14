@@ -1,3 +1,4 @@
 node_modules/
 dist/
 www/
+android/app/google-services.json

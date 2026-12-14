@@ -109,7 +109,20 @@ O APK sai em `mobile/dist/`. Publique-o no painel. Para uma versão nova, aument
 
 **Chave de assinatura:** o Android só atualiza o app se a versão nova tiver a **mesma assinatura**. A chave fica **fora do repositório**, em `%USERPROFILE%/.ruvolo-android/` (`ruvolo-release.jks` e `keystore.properties`). Faça uma cópia de segurança dessas duas peças; se forem perdidas, cada pessoa terá de desinstalar e instalar o app de novo.
 
-Ainda não incluído: notificações com o app fechado (exige Firebase) e versão para iPhone (exige Mac e conta de desenvolvedor Apple).
+### Notificações no celular (estilo WhatsApp)
+
+A partir da versão 1.1 o app recebe notificações de mensagens mesmo fechado, pelo Firebase Cloud Messaging (gratuito):
+uma notificação por conversa, com nome, texto e número de mensagens novas; tocar abre a conversa. Não notifica quem
+enviou, conversas silenciadas nem quem não tem o app liberado.
+
+1. Em https://console.firebase.google.com crie um projeto e adicione um app **Android** com o pacote `br.com.ruvolo.chat`.
+2. Baixe o `google-services.json` e salve em `~/.ruvolo-android/google-services.json` (fora do repositório). O `build-apk.js` usa esse arquivo.
+3. Em *Configurações do projeto > Contas de serviço*, gere uma chave privada (JSON) e coloque o conteúdo na variável
+   `FIREBASE_SERVICE_ACCOUNT` do servidor (o JSON puro ou em base64). Sem ela, o chat funciona normalmente, só sem notificações.
+
+Quem está com uma versão antiga do app vê o aviso "Nova versão do aplicativo" ao abrir, com o botão para atualizar.
+
+Ainda não incluído: versão para iPhone (exige Mac e conta de desenvolvedor Apple).
 
 ## Estrutura
 

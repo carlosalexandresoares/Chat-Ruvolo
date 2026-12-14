@@ -335,3 +335,91 @@ test('aplicativo para celular: liberar e escolher quem pode baixar', { skip }, a
     await alex('PUT', `/api/admin/users/${marinaId}/app-access`, { allowed: false });
   });
 });
+
+/*
+ * Notificações no celular. Precisa de um servidor de teste com Firebase falso:
+ *   FIREBASE_SERVICE_ACCOUNT=<conta de serviço de teste> FCM_API_BASE=<mock> e RUVOLO_FCM_MOCK=<mock>
+ * O mock responde GET /sent (notificações recebidas) e GET /reset.
+ */
+const FCM_MOCK = process.env.RUVOLO_FCM_MOCK;
+test('notificações no celular (estilo WhatsApp)', { skip: skip || (FCM_MOCK ? false : 'defina RUVOLO_FCM_MOCK') }, async (t) => {
+  const alexLogin = await login('alex@ruvolo.com');
+  const marinaLogin = await login('marina@ruvolo.com');
+  const felipeLogin = await login('felipe@ruvolo.com');
+  const alex = client(alexLogin.cookie);
+  const marina = client(marinaLogin.cookie);
+  const felipe = client(felipeLogin.cookie);
+  const marinaId = (await marina('GET', '/api/auth/me')).data.user.id;
+  const felipeId = (await felipe('GET', '/api/auth/me')).data.user.id;
+  const sent = async () => {
+    await new Promise((r) => setTimeout(r, 400)); // o envio não atrasa a resposta da mensagem
+    return (await (await fetch(`${FCM_MOCK}/sent`)).json()).sent;
+  };
+  const reset = () => fetch(`${FCM_MOCK}/reset`);
+  const tokenMarina = `tok-marina-${'a'.repeat(40)}`;
+  const tokenFelipe = `tok-felipe-${'b'.repeat(40)}`;
+
+  await alex('PUT', '/api/admin/app', { enabled: true, allowAll: false });
+  await alex('PUT', `/api/admin/users/${marinaId}/app-access`, { allowed: true });
+  await alex('PUT', `/api/admin/users/${felipeId}/app-access`, { allowed: false });
+  const direct = (await alex('POST', '/api/conversations/direct', { userId: marinaId })).data;
+
+  await t.test('o celular se registra e o status indica notificações ativas', async () => {
+    assert.equal((await marina('POST', '/api/push/token', { token: 'curto' })).status, 400);
+    const res = await marina('POST', '/api/push/token', { token: tokenMarina });
+    assert.equal(res.status, 200);
+    assert.equal(res.data.enabled, true);
+    assert.equal((await marina('POST', '/api/push/token', { token: `dead-${'c'.repeat(40)}` })).status, 200);
+    assert.equal((await felipe('POST', '/api/push/token', { token: tokenFelipe })).status, 200);
+    assert.equal((await marina('GET', '/api/app/status')).data.push, true);
+  });
+
+  await t.test('mensagem nova chega com nome, texto e contador; token morto é removido', async () => {
+    await reset();
+    await alex('POST', `/api/conversations/${direct.id}/messages`, { body: 'Bom dia, Marina!' });
+    let list = await sent();
+    assert.equal(list.length, 1);
+    const n = list[0];
+    assert.equal(n.token, tokenMarina);
+    assert.match(n.notification.title, /Alex/);
+    assert.match(n.notification.body, /^Bom dia, Marina!/);
+    const before = n.android.notification.notification_count;
+    assert.equal(n.data.conversationId, String(direct.id));
+    assert.equal(n.android.notification.tag, `conv-${direct.id}`);
+    assert.equal(n.android.notification.channel_id, 'mensagens');
+    assert.equal(n.android.priority, 'HIGH');
+    await reset();
+    await alex('POST', `/api/conversations/${direct.id}/messages`, { body: 'Pode me ligar?' });
+    list = await sent();
+    assert.equal(list.length, 1); // o token "morto" foi apagado no envio anterior
+    assert.equal(list[0].android.notification.notification_count, before + 1);
+    assert.equal(list[0].notification.body, `Pode me ligar?\n(${before + 1} mensagens novas)`);
+  });
+
+  await t.test('quem enviou não recebe; conversa silenciada não notifica', async () => {
+    await reset();
+    await marina('POST', `/api/conversations/${direct.id}/messages`, { body: 'Já te ligo' });
+    assert.equal((await sent()).length, 0);
+    await marina('PATCH', `/api/conversations/${direct.id}/mute`, { muted: true });
+    await alex('POST', `/api/conversations/${direct.id}/messages`, { body: 'Silêncio' });
+    assert.equal((await sent()).length, 0);
+    await marina('PATCH', `/api/conversations/${direct.id}/mute`, { muted: false });
+  });
+
+  await t.test('grupo: título é o grupo e o texto mostra quem escreveu; sem permissão do app não recebe', async () => {
+    const group = (await alex('POST', '/api/conversations/group', { name: 'Notificações teste', memberIds: [marinaId, felipeId] })).data;
+    await reset();
+    await alex('POST', `/api/conversations/${group.id}/messages`, { body: 'Reunião às 15h' });
+    const list = await sent();
+    assert.deepEqual(list.map((n) => n.token), [tokenMarina]); // Felipe não tem o app liberado
+    assert.equal(list[0].notification.title, 'Notificações teste');
+    assert.match(list[0].notification.body, /^Alex.*: Reunião às 15h$/);
+  });
+
+  await t.test('ao sair da conta o celular para de receber', async () => {
+    await marina('POST', '/api/push/token/remove', { token: tokenMarina });
+    await reset();
+    await alex('POST', `/api/conversations/${direct.id}/messages`, { body: 'Ainda aí?' });
+    assert.equal((await sent()).length, 0);
+  });
+});

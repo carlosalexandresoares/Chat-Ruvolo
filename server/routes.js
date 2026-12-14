@@ -9,6 +9,7 @@ import { saveAttachment, openAttachment } from './storage.js';
 import { emitToUser, emitToUsers, broadcast, isOnline, broadcastPresence } from './realtime.js';
 import { adminRouter } from './admin.js';
 import * as mobileApp from './mobileApp.js';
+import * as push from './push.js';
 
 export const api = express.Router();
 
@@ -72,6 +73,8 @@ async function publishConversation(cid) {
 
 async function publishMessage(message, clientId = null) {
   emitToUsers(await chat.memberIds(message.conversationId), 'message:new', { message, clientId });
+  // Notificação no celular (não atrasa a resposta de quem enviou)
+  push.notifyNewMessage(message).catch((error) => console.error(`• Notificação no celular: ${error.message}`));
 }
 
 async function conversationDetail(cid, uid) {
@@ -156,7 +159,7 @@ api.post('/me/password', async (req, res) => {
 
 /* ----- Aplicativo para celular ----- */
 api.get('/app/status', async (req, res) => {
-  res.set('Cache-Control', 'no-store').json(mobileApp.accessFor(req.user, await mobileApp.getSettings()));
+  res.set('Cache-Control', 'no-store').json({ ...mobileApp.accessFor(req.user, await mobileApp.getSettings()), push: push.pushEnabled() });
 });
 
 api.get('/app/android', async (req, res) => {
@@ -175,12 +178,26 @@ api.get('/app/android', async (req, res) => {
 });
 
 // Quem não foi liberado não usa o chat pelo app (mesmo que tenha recebido o arquivo de alguém)
-const APP_OPEN_PATHS = new Set(['/auth/me', '/auth/logout', '/app/status', '/config']);
+const APP_OPEN_PATHS = new Set(['/auth/me', '/auth/logout', '/app/status', '/config', '/push/token', '/push/token/remove']);
 api.use(async (req, res, next) => {
   if (!mobileApp.isAppRequest(req) || APP_OPEN_PATHS.has(req.path)) return next();
   const { allowedInApp } = mobileApp.accessFor(req.user, await mobileApp.getSettings());
   if (!allowedInApp) return res.status(403).json({ error: 'O acesso pelo aplicativo não está liberado para você.', code: 'APP_BLOCKED' });
   next();
+});
+
+/* ----- Notificações no celular (aparelhos com o app) ----- */
+api.post('/push/token', async (req, res) => {
+  const token = str(req.body?.token, 512);
+  if (token.length < 20) fail(400, 'Token de notificação inválido.');
+  await push.registerToken(req.user.id, token, 'android');
+  res.json({ ok: true, enabled: push.pushEnabled() });
+});
+
+api.post('/push/token/remove', async (req, res) => {
+  const token = str(req.body?.token, 512);
+  if (token) await push.unregisterToken(token, req.user.id);
+  res.json({ ok: true });
 });
 
 api.get('/users', async (req, res) => res.json((await chat.listUsers()).map(toPublic)));

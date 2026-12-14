@@ -26,6 +26,22 @@ env.RUVOLO_BUILD_DIR ||= path.join(env.LOCALAPPDATA || require('node:os').tmpdir
 
 const run = (cmd, args, cwd = here) => execFileSync(cmd, args, { cwd, env, stdio: 'inherit', shell: win });
 
+// Notificações (Firebase): google-services.json fica junto da chave, fora do repositório
+const keyDir = path.join(require('node:os').homedir(), '.ruvolo-android');
+const googleServices = env.RUVOLO_GOOGLE_SERVICES || path.join(keyDir, 'google-services.json');
+const gsTarget = path.join(here, 'android', 'app', 'google-services.json');
+if (fs.existsSync(googleServices)) {
+  const gs = JSON.parse(fs.readFileSync(googleServices, 'utf8'));
+  const ids = (gs.client || []).map((c) => c.client_info?.android_client_info?.package_name);
+  if (!ids.includes('br.com.ruvolo.chat')) throw new Error('google-services.json não é do app br.com.ruvolo.chat.');
+  fs.copyFileSync(googleServices, gsTarget);
+} else if (env.RUVOLO_NO_PUSH === 'true') {
+  fs.rmSync(gsTarget, { force: true });
+  console.warn('Sem google-services.json: o app será gerado SEM notificações.');
+} else {
+  throw new Error(`Coloque o google-services.json do Firebase em ${googleServices} (ou use RUVOLO_NO_PUSH=true).`);
+}
+
 run('node', ['prepare.js']);
 run('npx', ['cap', 'sync', 'android']);
 // O Gradle do Android não aceita acentos no caminho ("Área de Trabalho"): compila a partir de uma cópia

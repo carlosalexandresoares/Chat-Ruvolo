@@ -135,6 +135,11 @@ async function startApp(user) {
   updateBadges();
   connectSocket();
   route();
+  if (IN_APP) {
+    initPush();
+    checkAppUpdate();
+    document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && clearPushFor(state.activeId));
+  }
 }
 
 function setUsers(users) {
@@ -428,6 +433,7 @@ const navigate = (id) => {
 };
 
 async function openConversation(id) {
+  clearPushFor(id);
   if (state.activeId === id) return;
   saveDraft();
   stopTyping();
@@ -1468,8 +1474,90 @@ function openViewer(msgId) {
  * Aplicativo para celular
  * ======================================================================== */
 const IN_APP = navigator.userAgent.includes('RuvoloApp');
+/** Versão do app instalado (vem no User-Agent: "RuvoloApp/1.1.0"). */
+const APP_VERSION = (/RuvoloApp\/([\d.]+)/.exec(navigator.userAgent) || [])[1] || null;
+const PUSH_TOKEN_KEY = 'ruvolo.pushToken';
+/** Plugin de notificações do app (só existe a partir da versão 1.1 do app). */
+const nativePush = () => (IN_APP && window.Capacitor?.Plugins?.PushNotifications) || null;
+
+const versionParts = (v) => String(v || '').split('.').map((n) => Number(n) || 0);
+function isNewerVersion(a, b) {
+  const x = versionParts(a);
+  const y = versionParts(b);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0);
+  return false;
+}
+
+/*
+ * Notificações estilo WhatsApp: o celular se registra no Firebase e o servidor
+ * avisa cada mensagem nova, mesmo com o app fechado. Tocar na notificação abre a conversa.
+ */
+let pushStarted = false;
+async function initPush() {
+  const P = nativePush();
+  if (!P || pushStarted) return;
+  pushStarted = true;
+  try {
+    await P.addListener('registration', ({ value }) => {
+      if (!value) return;
+      localStorage.setItem(PUSH_TOKEN_KEY, value);
+      api.post('/api/push/token', { token: value }).catch(() => {});
+    });
+    await P.addListener('registrationError', (e) => console.warn('Notificações:', e?.error || e));
+    await P.addListener('pushNotificationActionPerformed', ({ notification }) => {
+      const id = Number(notification?.data?.conversationId);
+      if (id) navigate(id);
+    });
+    let perm = await P.checkPermissions();
+    if (perm.receive !== 'granted' && perm.receive !== 'denied') perm = await P.requestPermissions();
+    if (perm.receive !== 'granted') {
+      if (!localStorage.getItem('ruvolo.pushDeniedTip')) {
+        localStorage.setItem('ruvolo.pushDeniedTip', '1');
+        toast('Para receber notificações, permita as notificações do app Ruvolo nas configurações do celular.');
+      }
+      return;
+    }
+    await P.register();
+  } catch (error) {
+    console.warn('Notificações indisponíveis:', error);
+  }
+}
+
+/** Ao abrir uma conversa, some a notificação dela da barra do celular. */
+function clearPushFor(id) {
+  const P = nativePush();
+  if (!P || !id) return;
+  P.removeDeliveredNotifications({ notifications: [{ id: 0, tag: `conv-${id}` }] }).catch?.(() => {});
+}
+
+/** O app instalado é antigo: oferece a versão nova publicada pelo administrador. */
+function checkAppUpdate() {
+  const a = state.app;
+  if (!IN_APP || !a?.available || !a.versionName || !APP_VERSION || !isNewerVersion(a.versionName, APP_VERSION)) return;
+  const key = `ruvolo.updateAsked.${a.versionName}`;
+  if (sessionStorage.getItem(key)) return;
+  sessionStorage.setItem(key, '1');
+  openModal(
+    'Nova versão do aplicativo',
+    `<div class="app-download">
+      <div class="app-download-hero"><img src="/img/icon.svg" alt="" width="64" height="64">
+        <div><strong>Versão ${U.esc(a.versionName)} disponível</strong><span>Você está usando a versão ${U.esc(APP_VERSION)}</span></div></div>
+      <p class="app-note">A nova versão traz <strong>notificações de mensagens com o app fechado</strong>, como no WhatsApp.</p>
+      <a class="btn primary app-download-btn" href="/api/app/android" download="Ruvolo-Chat.apk">${icons.download}Baixar atualização</a>
+      <ol class="app-steps">
+        <li>Quando o download terminar, toque na notificação <strong>Ruvolo-Chat.apk</strong> (ou abra a pasta Downloads).</li>
+        <li>Toque em <strong>Atualizar</strong>. Suas conversas continuam iguais.</li>
+      </ol>
+    </div>`,
+    { width: 460 },
+  );
+}
 
 async function logout() {
+  // Este celular deixa de receber notificações desta conta
+  const token = localStorage.getItem(PUSH_TOKEN_KEY);
+  if (token) await api.post('/api/push/token/remove', { token }).catch(() => {});
+  localStorage.removeItem(PUSH_TOKEN_KEY);
   await api.post('/api/auth/logout').catch(() => {});
   location.hash = '';
   location.reload();
@@ -2097,6 +2185,8 @@ function notify(m, c) {
   if (c.muted || m.senderId === state.me.id || m.type === 'system') return;
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   if (focused && c.id === state.activeId) return; // usuário já está vendo a conversa
+  // App em segundo plano: quem avisa é a notificação do celular (evita som duplicado)
+  if (IN_APP && document.visibilityState !== 'visible') return;
   playSound();
   if (focused || !('Notification' in window) || Notification.permission !== 'granted') return;
   const title = c.type === 'group' ? `${m.senderName} • ${c.name}` : m.senderName;
